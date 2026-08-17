@@ -1,0 +1,24 @@
+[package]
+name = "Finite"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+async-trait = "0.1"
+# Framework web axum con la feature macros habilitada para debug_handler
+axum = { version = "0.8.9", features = ["macros"] }
+bcrypt = "0.19.3"
+chrono = { version = "0.4.45", features = ["serde"] }
+dotenvy = "0.15"
+jsonwebtoken = { version = "11.0.0", features = ["rust_crypto"] }
+serde = { version = "1.0", features = ["derive"] }
+# Serializador / deserializador JSON para respuestas y payloads
+serde_json = "1.0"
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono"] }
+thiserror = "2.0.19"
+tokio = { version = "1.53.1", features = ["full"] }
+# Middleware para control de CORS en peticiones de clientes web frontend
+tower-http = { version = "0.6", features = ["cors"] }
+ts-rs = "12.0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
