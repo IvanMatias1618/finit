@@ -8,8 +8,8 @@
 # ==============================================================================
 # 1. VARIABLES DE CONFIGURACIÓN (Modifica aquí tus repositorios)
 # ==============================================================================
-REPO_BACKEND_URL="https://github.com/TU_USUARIO/Finite.git"
-REPO_FRONTEND_URL="https://github.com/TU_USUARIO/okupo-dev.git"
+REPO_BACKEND_URL="https://github.com/IvanMatias1618/finit"
+REPO_FRONTEND_URL="https://github.com/IvanMatias1618/okupo"
 
 # Rutas de instalación
 PROJECTS_DIR="${HOME}/proyectos"

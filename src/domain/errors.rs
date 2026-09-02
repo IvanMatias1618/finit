@@ -32,6 +32,27 @@ pub enum AccountError {
 
     #[error("Missmatched Password")]
     MissmatchedPassword,
+
+    #[error("Unauthorized: {0}")]
+    Unauthorized(String),
+
+    #[error("Forbidden: {0}")]
+    Forbidden(String),
+
+    #[error("Bad request: {0}")]
+    BadRequest(String),
+
+    #[error("Collaborator error: {0}")]
+    CollaboratorError(String),
+
+    #[error("Business error: {0}")]
+    BusinessError(String),
+
+    #[error("Document error: {0}")]
+    DocumentError(String),
+
+    #[error("Internal server error: {0}")]
+    InternalError(String),
 }
 
 // Estructura serializable y exportable a TypeScript para responder errores en formato JSON
@@ -50,20 +71,27 @@ impl axum::response::IntoResponse for AccountError {
     fn into_response(self) -> axum::response::Response {
         // Seleccionamos el código de estado HTTP según el tipo de error
         let status = match &self {
-            // Error en hashing: 500 Internal Server Error
-            AccountError::HashError(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            // Usuario no encontrado: 404 Not Found
+            // Error en hashing o interno: 500 Internal Server Error
+            AccountError::HashError(_) | AccountError::InternalError(_) => {
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR
+            }
+            // Usuario o recurso no encontrado: 404 Not Found
             AccountError::NotFound => axum::http::StatusCode::NOT_FOUND,
-            // Formato de email inválido: 400 Bad Request
-            AccountError::InvalidEmail(_) => axum::http::StatusCode::BAD_REQUEST,
-            // Cuenta ya registrada: 409 Conflict
+            // Errores de validación o entrada incorrecta: 400 Bad Request
+            AccountError::InvalidEmail(_)
+            | AccountError::NewAccountError(_)
+            | AccountError::BadRequest(_)
+            | AccountError::CollaboratorError(_)
+            | AccountError::BusinessError(_)
+            | AccountError::DocumentError(_) => axum::http::StatusCode::BAD_REQUEST,
+            // Cuenta ya registrada o conflicto: 409 Conflict
             AccountError::InvalidAccount(_) => axum::http::StatusCode::CONFLICT,
-            // Error al crear cuenta: 400 Bad Request
-            AccountError::NewAccountError(_) => axum::http::StatusCode::BAD_REQUEST,
-            // Fallo de autenticación en login: 401 Unauthorized
-            AccountError::LoginError(_) => axum::http::StatusCode::UNAUTHORIZED,
-            // Contraseña incorrecta: 401 Unauthorized
-            AccountError::MissmatchedPassword => axum::http::StatusCode::UNAUTHORIZED,
+            // Fallo de autenticación: 401 Unauthorized
+            AccountError::LoginError(_)
+            | AccountError::MissmatchedPassword
+            | AccountError::Unauthorized(_) => axum::http::StatusCode::UNAUTHORIZED,
+            // Permisos denegados: 403 Forbidden
+            AccountError::Forbidden(_) => axum::http::StatusCode::FORBIDDEN,
         };
         // Construimos el cuerpo de la respuesta con el JSON de error
         let body = axum::Json(ErrorResponse {

@@ -1,5 +1,3 @@
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s
-     Running `target/debug/Finite`
 Starting Finite backend server...
 Connecting to database at: postgres://postgres@localhost:5432/postgres
 Database connected successfully.

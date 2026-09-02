@@ -127,7 +127,7 @@ start_finite() {
     fi
 
     echo -e "  ${C_CYAN}🚀 Lanzando servidor en segundo plano...${C_RESET}"
-    nohup "$FINITE_BIN" > "$FINITE_LOG" 2>&1 &
+    nohup setsid "$FINITE_BIN" > "$FINITE_LOG" 2>&1 &
     local new_pid=$!
     echo "$new_pid" > "$FINITE_PID_FILE"
 

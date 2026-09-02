@@ -8,17 +8,19 @@ use std::env;
 const DEFAULT_DB_URL: &str = "postgres://postgres@localhost:5432/postgres";
 const TARGET_DB_NAME: &str = "finite_test_db";
 
-/// Función helper que asegura que la base de datos exista y crea la tabla 'users'
+/// Función helper que asegura que la base de datos exista y crea las tablas
 pub async fn setup_database() -> Result<PgPool, Box<dyn std::error::Error>> {
     dotenv().ok();
     let base_url = env::var("DATABASE_URL").unwrap_or_else(|_| DEFAULT_DB_URL.to_string());
 
     // 1. Conectar a la base de datos principal para verificar/crear la BD de pruebas
-    println!("Conectando a la base de datos principal para verificación...");
     let root_pool = PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(2)
         .connect(&base_url)
         .await?;
+
+    // Usar advisory lock para evitar condiciones de carrera en ejecuciones paralelas de tests
+    let _ = root_pool.execute("SELECT pg_advisory_lock(999999)").await;
 
     // Verificar si la base de datos existe
     let query_check_db = format!(
@@ -30,14 +32,11 @@ pub async fn setup_database() -> Result<PgPool, Box<dyn std::error::Error>> {
         .await?;
 
     if db_exists.is_none() {
-        println!("Creando la base de datos '{}'...", TARGET_DB_NAME);
         let create_db_sql = format!("CREATE DATABASE {}", TARGET_DB_NAME);
-        root_pool.execute(create_db_sql.as_str()).await?;
-        println!("Base de datos '{}' creada exitosamente.", TARGET_DB_NAME);
-    } else {
-        println!("La base de datos '{}' ya existe.", TARGET_DB_NAME);
+        let _ = root_pool.execute(create_db_sql.as_str()).await;
     }
 
+    let _ = root_pool.execute("SELECT pg_advisory_unlock(999999)").await;
     root_pool.close().await;
 
     // 2. Conectar a la base de datos de prueba destino
@@ -47,14 +46,14 @@ pub async fn setup_database() -> Result<PgPool, Box<dyn std::error::Error>> {
         format!("postgres://postgres@localhost:5432/{}", TARGET_DB_NAME)
     };
 
-    println!("Conectando a '{}'...", target_url);
     let test_pool = PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(10)
+        .acquire_timeout(std::time::Duration::from_secs(10))
         .connect(&target_url)
         .await?;
 
-    // 3. Crear las tablas necesarias (por ejemplo, la tabla 'users')
-    println!("Creando tablas e índices necesarios...");
+    // 3. Crear las tablas necesarias (users, collaborators, businesses) con advisory lock
+    let _ = test_pool.execute("SELECT pg_advisory_lock(888888)").await;
     let create_table_sql = r#"
         CREATE TABLE IF NOT EXISTS users (
             id UUID PRIMARY KEY,
@@ -64,10 +63,32 @@ pub async fn setup_database() -> Result<PgPool, Box<dyn std::error::Error>> {
             email VARCHAR(255) NOT NULL UNIQUE,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+
+        CREATE TABLE IF NOT EXISTS collaborators (
+            id UUID PRIMARY KEY,
+            user_id UUID NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+            registrated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            state VARCHAR(50) NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS businesses (
+            id UUID PRIMARY KEY,
+            colaborator_id UUID NOT NULL UNIQUE REFERENCES collaborators(id) ON DELETE CASCADE,
+            name VARCHAR(255) NOT NULL,
+            address VARCHAR(255) NOT NULL,
+            category VARCHAR(50) NOT NULL,
+            status VARCHAR(50) NOT NULL,
+            services JSONB NOT NULL DEFAULT '[]',
+            inventory TEXT,
+            schedule TEXT,
+            transport TEXT,
+            coverage TEXT,
+            coordinates TEXT
+        );
     "#;
 
     test_pool.execute(create_table_sql).await?;
-    println!("Esquema de tablas verificado y listo.");
+    let _ = test_pool.execute("SELECT pg_advisory_unlock(888888)").await;
 
     Ok(test_pool)
 }
@@ -119,6 +140,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Finite::domain::bussines::{Bussines, BussinesCategory, BussinesStatus};
+    use Finite::domain::colaborator::{Colaborator, VerifyStatus};
+    use Finite::domain::tasks::{BusinessTask, PlumbingTask};
+    use Finite::repository::bussines_repository::BussinesRepository;
+    use Finite::repository::collaborator_repository::CollaboratorRepository;
 
     #[tokio::test]
     async fn test_full_database_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
@@ -149,6 +175,91 @@ mod tests {
         // Delete
         let deleted = repo.delete_by_id(user_id).await?;
         assert!(deleted);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_collaborator_and_business_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
+        let pool = setup_database().await?;
+        let user_repo = UserRepository::new(pool.clone());
+        let colab_repo = CollaboratorRepository::new(pool.clone());
+        let business_repo = BussinesRepository::new(pool.clone());
+
+        // 1. Crear usuario base
+        let user_id = uuid::Uuid::new_v4();
+        let email = format!("test_colab_{}@example.com", user_id);
+        let user = User {
+            id: user_id,
+            name: "Colaborador de Prueba".to_string(),
+            rol: Rol::Client,
+            hash: "$2b$10$hashvalue".to_string(),
+            email,
+            created_at: chrono::Utc::now(),
+        };
+        user_repo.create(&user).await?;
+
+        // 2. Iniciar onboarding de colaborador
+        let mut colab = Colaborator::new(user_id);
+        colab.state = VerifyStatus::BussinesLayout;
+        let created_colab = colab_repo.create(&colab).await?;
+        assert_eq!(created_colab.user_id, user_id);
+        assert_eq!(created_colab.state, VerifyStatus::BussinesLayout);
+
+        // 3. Registrar negocio
+        let services = vec![
+            BusinessTask::Plumbing(PlumbingTask::LeakRepair),
+            BusinessTask::Plumbing(PlumbingTask::DrainUnclog),
+        ];
+        let mut business = Bussines::new(
+            created_colab.id,
+            "Plomería Rápida".to_string(),
+            "Av. Siempre Viva 742".to_string(),
+            BussinesCategory::Plumbing,
+            services,
+        );
+        business.inventory = Some("Llaves, tuberías, cinta teflón".to_string());
+        let created_business = business_repo.create(&business).await?;
+        assert_eq!(created_business.colaborator_id, created_colab.id);
+        assert_eq!(created_business.status, BussinesStatus::Available);
+
+        // 4. Actualizar facilidades y horarios
+        let updated_business = business_repo
+            .update_facilities(
+                created_business.id,
+                Some("Lun-Vie 8:00 - 18:00"),
+                Some("Camioneta propia"),
+                Some("Área Metropolitana"),
+                Some("19.4326,-99.1332"),
+            )
+            .await?;
+        assert_eq!(updated_business.schedule.as_deref(), Some("Lun-Vie 8:00 - 18:00"));
+
+        // 5. Avanzar estados de verificación
+        let waiting = colab_repo
+            .update_state(created_colab.id, VerifyStatus::WaitingRevision)
+            .await?;
+        assert!(waiting.is_some());
+        assert_eq!(waiting.unwrap().state, VerifyStatus::WaitingRevision);
+
+        // 6. Verificar pendientes de revisión para Admin
+        let pending_list = colab_repo.find_pending_review().await?;
+        assert!(pending_list.iter().any(|c| c.id == created_colab.id));
+
+        // 7. Aprobación y verificación por Admin
+        let verified = colab_repo
+            .update_state(created_colab.id, VerifyStatus::Verified)
+            .await?;
+        assert!(verified.is_some());
+        assert_eq!(verified.unwrap().state, VerifyStatus::Verified);
+
+        // 8. Actualizar rol de usuario a Collaborator
+        let updated_user = user_repo.update_rol(user_id, Rol::Collaborator).await?;
+        assert!(updated_user.is_some());
+        assert_eq!(updated_user.unwrap().rol, Rol::Collaborator);
+
+        // Limpieza
+        user_repo.delete_by_id(user_id).await?;
 
         Ok(())
     }

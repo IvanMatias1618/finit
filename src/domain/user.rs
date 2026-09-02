@@ -29,6 +29,28 @@ pub struct User {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+pub struct UserProfile {
+    pub id: Uuid,
+    pub name: String,
+    pub email: String,
+    pub rol: Rol,
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<User> for UserProfile {
+    fn from(u: User) -> Self {
+        Self {
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            rol: u.rol,
+            created_at: u.created_at,
+        }
+    }
+}
+
 impl User {
     // Constructor asíncrono para crear una entidad User validando sus datos de entrada
     pub async fn new(name: String, pass: String, email: String) -> AccountResult<User> {
@@ -71,7 +93,7 @@ impl User {
     }
 
     fn create_id() -> Uuid {
-        return Uuid::new_v4();
+        Uuid::new_v4()
     }
 
     // Función pública para validar la sintaxis y estructura de un correo electrónico

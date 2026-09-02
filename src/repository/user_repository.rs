@@ -28,4 +28,15 @@ impl UserRepository {
             .await
             .map_err(crate::domain::errors::InfraestructureError::DatabaseError)
     }
+
+    pub async fn update_rol(&self, id: Uuid, rol: crate::domain::user::Rol) -> InfraestructureResult<Option<User>> {
+        let query = "UPDATE users SET rol = $1 WHERE id = $2 RETURNING *";
+        sqlx::query_as::<sqlx::Postgres, User>(query)
+            .bind(rol)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(crate::domain::errors::InfraestructureError::DatabaseError)
+    }
 }
+
