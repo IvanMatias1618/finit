@@ -1,4 +1,5 @@
 pub mod bussines;
+pub mod client_profile;
 pub mod colaborator;
 pub mod documentation;
 pub mod engagement;

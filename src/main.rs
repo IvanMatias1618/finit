@@ -4,6 +4,7 @@ use Finite::application::auth::{is_production, validate_jwt_config_on_startup};
 use Finite::application::router::create_full_app;
 use Finite::domain::user::{Rol, User};
 use Finite::repository::bussines_repository::BussinesRepository;
+use Finite::repository::client_repository::ClientProfileRepository;
 use Finite::repository::collaborator_repository::CollaboratorRepository;
 use Finite::repository::engagement_repository::EngagementRepository;
 use Finite::repository::password_reset_repository::PasswordResetRepository;
@@ -68,7 +69,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let reset_repo = PasswordResetRepository::new(pool.clone());
     let req_repo = ServiceRequestRepository::new(pool.clone());
     let eng_repo = EngagementRepository::new(pool.clone());
-    let pay_repo = PaymentRepository::new(pool);
+    let pay_repo = PaymentRepository::new(pool.clone());
+    let profile_repo = ClientProfileRepository::new(pool);
 
     // Bootstrap del usuario Administrador por defecto (los admins adicionales solo se crean en okupoadmin)
     let admin_email =
@@ -98,6 +100,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             created_at: chrono::Utc::now(),
             terms_accepted_at: Some(chrono::Utc::now()),
             terms_version: Some(Finite::domain::user::CURRENT_TERMS_VERSION.to_string()),
+            phone: None,
+            avatar_path: None,
+            avatar_updated_at: None,
         };
         user_repo.create(&admin_user).await?;
         println!("👑 Usuario Administrador inicializado: {}", admin_email);
@@ -112,6 +117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         req_repo,
         eng_repo,
         pay_repo,
+        profile_repo,
     )
     .layer(cors);
 

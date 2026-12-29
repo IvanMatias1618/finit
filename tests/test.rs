@@ -80,6 +80,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         created_at: chrono::Utc::now(),
         terms_accepted_at: Some(chrono::Utc::now()),
         terms_version: Some(Finite::domain::user::CURRENT_TERMS_VERSION.to_string()),
+        phone: None,
+        avatar_path: None,
+        avatar_updated_at: None,
     };
 
     println!("Guardando usuario de prueba: {} ({})", test_user.name, test_user.email);
@@ -132,6 +135,9 @@ mod tests {
             created_at: chrono::Utc::now(),
             terms_accepted_at: Some(chrono::Utc::now()),
             terms_version: Some(Finite::domain::user::CURRENT_TERMS_VERSION.to_string()),
+            phone: None,
+            avatar_path: None,
+            avatar_updated_at: None,
         };
 
         // Create
@@ -169,6 +175,9 @@ mod tests {
             created_at: chrono::Utc::now(),
             terms_accepted_at: Some(chrono::Utc::now()),
             terms_version: Some(Finite::domain::user::CURRENT_TERMS_VERSION.to_string()),
+            phone: None,
+            avatar_path: None,
+            avatar_updated_at: None,
         };
         user_repo.create(&user).await?;
 

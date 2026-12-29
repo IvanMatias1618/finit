@@ -1,6 +1,7 @@
 pub mod api_structs;
 pub mod auth;
 pub mod catalog;
+pub mod client_profile;
 pub mod collaborator;
 pub mod engagement;
 pub mod login;

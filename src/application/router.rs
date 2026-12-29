@@ -3,6 +3,11 @@ use crate::application::catalog::{
     get_catalog_handler, get_categories_handler, list_available_businesses_handler,
     quote_service_handler,
 };
+use crate::application::client_profile::{
+    add_favorite_handler, create_address_handler, delete_address_handler, delete_avatar_handler,
+    get_user_avatar_handler, list_addresses_handler, list_favorites_handler,
+    remove_favorite_handler, update_address_handler, update_profile_handler, upload_avatar_handler,
+};
 use crate::application::collaborator::{
     approve_collaborator_handler, get_collaborator_detail_handler,
     get_collaborator_document_file_handler, get_collaborator_status_handler,
@@ -32,6 +37,7 @@ use crate::application::service_request::{
     update_service_status_handler, upload_evidence_handler,
 };
 use crate::repository::bussines_repository::BussinesRepository;
+use crate::repository::client_repository::ClientProfileRepository;
 use crate::repository::collaborator_repository::CollaboratorRepository;
 use crate::repository::engagement_repository::EngagementRepository;
 use crate::repository::password_reset_repository::PasswordResetRepository;
@@ -195,6 +201,31 @@ pub fn payment_routes() -> Router {
         .route("/invoices/mine", get(list_my_invoices_handler))
 }
 
+pub fn client_profile_routes() -> Router {
+    Router::new()
+        .route("/profile", put(update_profile_handler))
+        .route(
+            "/profile/avatar",
+            post(upload_avatar_handler)
+                .delete(delete_avatar_handler)
+                .layer(DefaultBodyLimit::max(6 * 1024 * 1024)),
+        )
+        .route("/users/{id}/avatar", get(get_user_avatar_handler))
+        .route(
+            "/addresses",
+            get(list_addresses_handler).post(create_address_handler),
+        )
+        .route(
+            "/addresses/{id}",
+            put(update_address_handler).delete(delete_address_handler),
+        )
+        .route("/favorites", get(list_favorites_handler))
+        .route(
+            "/favorites/{collaborator_id}",
+            post(add_favorite_handler).delete(remove_favorite_handler),
+        )
+}
+
 pub fn create_app(
     user_repo: UserRepository,
     colab_repo: CollaboratorRepository,
@@ -236,6 +267,7 @@ pub fn create_full_app(
     req_repo: ServiceRequestRepository,
     eng_repo: EngagementRepository,
     pay_repo: PaymentRepository,
+    profile_repo: ClientProfileRepository,
 ) -> Router {
     let mailer: Arc<dyn PasswordResetMailer> = Arc::new(DevLogMailer);
     let api_router = Router::new()
@@ -246,7 +278,8 @@ pub fn create_full_app(
         .merge(admin_routes())
         .merge(service_request_routes())
         .merge(engagement_routes())
-        .merge(payment_routes());
+        .merge(payment_routes())
+        .merge(client_profile_routes());
 
     Router::new()
         .nest("/api", api_router)
@@ -257,5 +290,6 @@ pub fn create_full_app(
         .layer(Extension(req_repo))
         .layer(Extension(eng_repo))
         .layer(Extension(pay_repo))
+        .layer(Extension(profile_repo))
         .layer(Extension(mailer))
 }

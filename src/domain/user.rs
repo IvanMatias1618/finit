@@ -29,6 +29,9 @@ pub struct User {
     pub created_at: DateTime<Utc>,
     pub terms_accepted_at: Option<DateTime<Utc>>,
     pub terms_version: Option<String>,
+    pub phone: Option<String>,
+    pub avatar_path: Option<String>,
+    pub avatar_updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
@@ -41,10 +44,19 @@ pub struct UserProfile {
     pub created_at: DateTime<Utc>,
     pub terms_accepted_at: Option<DateTime<Utc>>,
     pub terms_version: Option<String>,
+    pub phone: Option<String>,
+    pub avatar_url: Option<String>,
 }
 
 impl From<User> for UserProfile {
     fn from(u: User) -> Self {
+        let avatar_url = u.avatar_path.as_ref().map(|_| {
+            let v = u
+                .avatar_updated_at
+                .map(|dt| dt.timestamp())
+                .unwrap_or_else(|| u.created_at.timestamp());
+            format!("/api/users/{}/avatar?v={}", u.id, v)
+        });
         Self {
             id: u.id,
             name: u.name,
@@ -53,6 +65,8 @@ impl From<User> for UserProfile {
             created_at: u.created_at,
             terms_accepted_at: u.terms_accepted_at,
             terms_version: u.terms_version,
+            phone: u.phone,
+            avatar_url,
         }
     }
 }
@@ -80,6 +94,9 @@ impl User {
             created_at,
             terms_accepted_at: None,
             terms_version: None,
+            phone: None,
+            avatar_path: None,
+            avatar_updated_at: None,
         })
     }
 

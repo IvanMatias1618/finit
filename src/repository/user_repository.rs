@@ -8,8 +8,8 @@ impl_pg_repository!(UserRepository, User, Uuid, "users");
 impl UserRepository {
     pub async fn create(&self, user: &User) -> InfraestructureResult<User> {
         let query = r#"
-            INSERT INTO users (id, name, rol, hash, email, created_at, terms_accepted_at, terms_version)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            INSERT INTO users (id, name, rol, hash, email, created_at, terms_accepted_at, terms_version, phone, avatar_path, avatar_updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             RETURNING *
         "#;
         sqlx::query_as::<sqlx::Postgres, User>(query)
@@ -21,6 +21,9 @@ impl UserRepository {
             .bind(user.created_at)
             .bind(user.terms_accepted_at)
             .bind(&user.terms_version)
+            .bind(&user.phone)
+            .bind(&user.avatar_path)
+            .bind(user.avatar_updated_at)
             .fetch_one(&self.pool)
             .await
             .map_err(crate::domain::errors::InfraestructureError::DatabaseError)
@@ -61,6 +64,46 @@ impl UserRepository {
             .fetch_optional(&self.pool)
             .await
             .map_err(crate::domain::errors::InfraestructureError::DatabaseError)
+    }
+
+    pub async fn update_profile(
+        &self,
+        id: Uuid,
+        name: &str,
+        phone: Option<&str>,
+    ) -> InfraestructureResult<Option<User>> {
+        let query = "UPDATE users SET name = $1, phone = $2 WHERE id = $3 RETURNING *";
+        sqlx::query_as::<sqlx::Postgres, User>(query)
+            .bind(name)
+            .bind(phone)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(crate::domain::errors::InfraestructureError::DatabaseError)
+    }
+
+    pub async fn update_avatar(
+        &self,
+        id: Uuid,
+        avatar_path: Option<&str>,
+    ) -> InfraestructureResult<Option<User>> {
+        match avatar_path {
+            Some(path) => sqlx::query_as::<sqlx::Postgres, User>(
+                "UPDATE users SET avatar_path = $1, avatar_updated_at = NOW() WHERE id = $2 RETURNING *",
+            )
+            .bind(path)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(crate::domain::errors::InfraestructureError::DatabaseError),
+            None => sqlx::query_as::<sqlx::Postgres, User>(
+                "UPDATE users SET avatar_path = NULL, avatar_updated_at = NULL WHERE id = $1 RETURNING *",
+            )
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(crate::domain::errors::InfraestructureError::DatabaseError),
+        }
     }
 
     pub async fn ping(&self) -> InfraestructureResult<()> {

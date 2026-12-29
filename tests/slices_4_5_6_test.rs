@@ -200,6 +200,7 @@ async fn test_full_slices_4_5_6_workflow() -> Result<(), Box<dyn std::error::Err
     let req_repo = ServiceRequestRepository::new(pool.clone());
     let eng_repo = EngagementRepository::new(pool.clone());
     let pay_repo = PaymentRepository::new(pool.clone());
+    let profile_repo = Finite::repository::client_repository::ClientProfileRepository::new(pool.clone());
 
     let mut app = create_full_app(
         user_repo.clone(),
@@ -209,6 +210,7 @@ async fn test_full_slices_4_5_6_workflow() -> Result<(), Box<dyn std::error::Err
         req_repo,
         eng_repo,
         pay_repo,
+        profile_repo,
     );
 
     let suffix = Uuid::new_v4().simple().to_string();
@@ -265,6 +267,9 @@ async fn test_full_slices_4_5_6_workflow() -> Result<(), Box<dyn std::error::Err
         created_at: chrono::Utc::now(),
         terms_accepted_at: Some(chrono::Utc::now()),
         terms_version: Some(CURRENT_TERMS_VERSION.to_string()),
+        phone: None,
+        avatar_path: None,
+        avatar_updated_at: None,
     };
     user_repo.create(&admin_user).await?;
 
