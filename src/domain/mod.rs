@@ -1,7 +1,10 @@
 pub mod bussines;
 pub mod colaborator;
 pub mod documentation;
+pub mod engagement;
 pub mod errors;
+pub mod payment;
 pub mod pricing;
+pub mod service_request;
 pub mod tasks;
 pub mod user;

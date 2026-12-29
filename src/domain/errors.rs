@@ -21,6 +21,9 @@ pub enum AccountError {
     #[error("Invalid Email: {0}")]
     InvalidEmail(String),
 
+    #[error("Invalid Password: {0}")]
+    InvalidPassword(String),
+
     #[error("Account Already Exists: {0}")]
     InvalidAccount(String),
 
@@ -79,6 +82,7 @@ impl axum::response::IntoResponse for AccountError {
             AccountError::NotFound => axum::http::StatusCode::NOT_FOUND,
             // Errores de validación o entrada incorrecta: 400 Bad Request
             AccountError::InvalidEmail(_)
+            | AccountError::InvalidPassword(_)
             | AccountError::NewAccountError(_)
             | AccountError::BadRequest(_)
             | AccountError::CollaboratorError(_)

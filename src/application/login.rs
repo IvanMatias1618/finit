@@ -1,65 +1,62 @@
-// Importación de estructuras de petición y respuesta para la autenticación
 use crate::application::api_structs::{AuthResponse, LoginRequest};
-// Función para generar tokens JWT
-use crate::application::auth::generate_jwt;
-// Importación de tipos de error y resultado del dominio
+use crate::application::auth::{generate_jwt, AuthUser};
 use crate::domain::errors::{AccountError, AccountResult};
-// Repositorio de usuarios para consultar la base de datos
+use crate::domain::user::{User, UserProfile};
 use crate::repository::user_repository::UserRepository;
-// Trait de Axum para convertir estructuras en respuestas HTTP
 use axum::response::IntoResponse;
-// Extractores de Axum para obtener el repositorio (Extension) y el payload JSON
-use axum::{Extension, extract::Json};
+use axum::{extract::Json, Extension};
 
-// Macro de depuración de Axum para verificar que los tipos del handler cumplan los traits requeridos
+const INVALID_CREDENTIALS_MSG: &str = "Correo electrónico o contraseña incorrectos.";
+
 #[axum::debug_handler]
-// Función asíncrona handler para procesar solicitudes de inicio de sesión
 pub async fn login_handler(
-    // Extractor para acceder a la instancia inyectada de UserRepository
     Extension(repository): Extension<UserRepository>,
-    // Extractor para deserializar el cuerpo de la petición en la estructura LoginRequest
     Json(user_info): Json<LoginRequest>,
-// Retorna un AccountResult con un tipo que implementa IntoResponse (Json<AuthResponse>)
 ) -> AccountResult<impl IntoResponse> {
-    // Buscamos en la base de datos si existe un usuario con el email proporcionado
-    let user_opt = repository
-        // Ejecución de la consulta asíncrona por email
-        .find_by_email(&user_info.email)
-        // Esperamos la finalización de la consulta asíncrona
-        .await
-        // Si la base de datos falla, transformamos el error de infraestructura a un AccountError::LoginError
-        .map_err(|_| AccountError::LoginError("Database error.".to_string()))?;
+    let normalized_email = User::normalize_email(&user_info.email);
 
-    // Desempaquetamos el Option<User> obtenido de la base de datos
+    let user_opt = repository
+        .find_by_email(&normalized_email)
+        .await
+        .map_err(|_| AccountError::InternalError("Error consultando la base de datos.".to_string()))?;
+
     let user = match user_opt {
-        // Si el usuario existe, continuamos con su instancia
         Some(u) => u,
-        // Si no existe ningún usuario registrado con ese email, retornamos error 401
-        None => return Err(AccountError::LoginError("User not found.".to_string())),
+        // Mismo mensaje genérico para evitar enumeración de usuarios
+        None => return Err(AccountError::LoginError(INVALID_CREDENTIALS_MSG.to_string())),
     };
 
-    // Verificamos si la contraseña provista coincide con el hash del usuario
-    if user.verify_pass(&user_info.password)? {
-        // Convertimos el identificador UUID del usuario a String
-        let id = user.id.to_string();
-        // Generamos el token JWT firmado con el ID del usuario
-        let token = generate_jwt(&id);
+    match user.verify_pass_async(user_info.password).await {
+        Ok(true) => {
+            let id = user.id.to_string();
+            let rol = user.rol;
+            let token = generate_jwt(&id, rol)?;
 
-        // Retornamos una respuesta HTTP exitosa con el payload de autenticación en formato JSON
-        Ok(Json(AuthResponse {
-            // Asignamos el ID del usuario como cadena
-            user_id: id,
-            // Asignamos el token JWT generado
-            token,
-            // Asignamos el rol del usuario autenticado
-            rol: user.rol,
-        }))
-    // En caso de que no verifique la contraseña
-    } else {
-        // Retornamos un error de autenticación con mensaje descriptivo
-        Err(AccountError::LoginError(
-            // Mensaje que describe el fallo al verificar la cuenta
-            "Something went wrong trying to verify the account".to_string(),
-        ))
+            Ok(Json(AuthResponse {
+                user_id: id,
+                token,
+                rol,
+                user: UserProfile::from(user),
+            }))
+        }
+        Ok(false) | Err(AccountError::MissmatchedPassword) => {
+            Err(AccountError::LoginError(INVALID_CREDENTIALS_MSG.to_string()))
+        }
+        Err(err) => Err(err),
     }
+}
+
+/// GET /api/auth/me — Valida el JWT activo y devuelve el perfil real del usuario desde BD.
+#[axum::debug_handler]
+pub async fn me_handler(
+    auth: AuthUser,
+    Extension(repository): Extension<UserRepository>,
+) -> AccountResult<impl IntoResponse> {
+    let user = repository
+        .find_by_id(auth.user_id)
+        .await
+        .map_err(|_| AccountError::InternalError("Error consultando la base de datos.".to_string()))?
+        .ok_or_else(|| AccountError::Unauthorized("La sesión ya no es válida.".to_string()))?;
+
+    Ok(Json(UserProfile::from(user)))
 }

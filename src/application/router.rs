@@ -1,3 +1,8 @@
+use crate::application::api_structs::HealthResponse;
+use crate::application::catalog::{
+    get_catalog_handler, get_categories_handler, list_available_businesses_handler,
+    quote_service_handler,
+};
 use crate::application::collaborator::{
     approve_collaborator_handler, get_collaborator_detail_handler,
     get_collaborator_document_file_handler, get_collaborator_status_handler,
@@ -5,24 +10,75 @@ use crate::application::collaborator::{
     reject_collaborator_handler, update_facilities_handler, upload_document_handler,
     verify_collaborator_handler,
 };
-use crate::application::login::login_handler;
+use crate::application::engagement::{
+    create_review_handler, create_support_ticket_handler, get_portfolio_file_handler,
+    list_admin_tickets_handler, list_collaborator_reviews_handler, list_messages_handler,
+    list_my_tickets_handler, list_portfolio_handler, reply_support_ticket_handler,
+    send_message_handler, upload_portfolio_item_handler,
+};
+use crate::application::login::{login_handler, me_handler};
+use crate::application::password_reset::{
+    forgot_password_handler, reset_password_handler, DevLogMailer, PasswordResetMailer,
+};
+use crate::application::payment::{
+    conekta_webhook_handler, create_payment_intent_handler, list_my_invoices_handler,
+    list_request_payments_handler, request_invoice_handler,
+};
 use crate::application::register::register_handler;
+use crate::application::service_request::{
+    accept_offer_handler, cancel_service_request_handler, create_offer_handler,
+    create_service_request_handler, get_evidence_file_handler, get_service_request_detail_handler,
+    list_collaborator_requests_handler, list_my_requests_handler, list_open_requests_handler,
+    update_service_status_handler, upload_evidence_handler,
+};
 use crate::repository::bussines_repository::BussinesRepository;
 use crate::repository::collaborator_repository::CollaboratorRepository;
+use crate::repository::engagement_repository::EngagementRepository;
+use crate::repository::password_reset_repository::PasswordResetRepository;
+use crate::repository::payment_repository::PaymentRepository;
+use crate::repository::service_request_repository::ServiceRequestRepository;
 use crate::repository::user_repository::UserRepository;
+use axum::extract::DefaultBodyLimit;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
-use axum::Extension;
-use axum::Router;
+use axum::{Extension, Json, Router};
+use std::sync::Arc;
 
-pub fn auth_routes(repo: UserRepository) -> Router {
-    Router::new()
-        .route("/login", post(login_handler))
-        .route("/register", post(register_handler))
-        .layer(Extension(repo))
+async fn health_handler(Extension(user_repo): Extension<UserRepository>) -> impl IntoResponse {
+    match user_repo.ping().await {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(HealthResponse {
+                status: "ok".to_string(),
+                database: "ok".to_string(),
+            }),
+        ),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(HealthResponse {
+                status: "degraded".to_string(),
+                database: "error".to_string(),
+            }),
+        ),
+    }
 }
 
-pub fn login_routes(repo: UserRepository) -> Router {
-    auth_routes(repo)
+pub fn auth_routes() -> Router {
+    Router::new()
+        .route("/auth/login", post(login_handler))
+        .route("/auth/register", post(register_handler))
+        .route("/auth/me", get(me_handler))
+        .route("/auth/forgot-password", post(forgot_password_handler))
+        .route("/auth/reset-password", post(reset_password_handler))
+}
+
+pub fn catalog_routes() -> Router {
+    Router::new()
+        .route("/catalog", get(get_catalog_handler))
+        .route("/catalog/categories", get(get_categories_handler))
+        .route("/catalog/collaborators", get(list_available_businesses_handler))
+        .route("/pricing/quote", post(quote_service_handler))
 }
 
 pub fn collaborator_routes() -> Router {
@@ -36,7 +92,7 @@ pub fn collaborator_routes() -> Router {
         )
         .route(
             "/collaborator/documents",
-            post(upload_document_handler),
+            post(upload_document_handler).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
 }
 
@@ -68,16 +124,138 @@ pub fn admin_routes() -> Router {
         )
 }
 
+pub fn service_request_routes() -> Router {
+    Router::new()
+        .route("/requests", post(create_service_request_handler))
+        .route("/requests/mine", get(list_my_requests_handler))
+        .route("/requests/open", get(list_open_requests_handler))
+        .route("/requests/{id}", get(get_service_request_detail_handler))
+        .route("/requests/{id}/offers", post(create_offer_handler))
+        .route(
+            "/requests/{id}/offers/{offer_id}/accept",
+            post(accept_offer_handler),
+        )
+        .route("/requests/{id}/status", post(update_service_status_handler))
+        .route("/requests/{id}/cancel", post(cancel_service_request_handler))
+        .route(
+            "/requests/{id}/evidence",
+            post(upload_evidence_handler).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .route(
+            "/requests/{id}/evidence/{evidence_id}/file",
+            get(get_evidence_file_handler),
+        )
+        .route(
+            "/collaborator/requests",
+            get(list_collaborator_requests_handler),
+        )
+}
+
+pub fn engagement_routes() -> Router {
+    Router::new()
+        .route(
+            "/requests/{id}/messages",
+            get(list_messages_handler).post(send_message_handler),
+        )
+        .route("/requests/{id}/review", post(create_review_handler))
+        .route(
+            "/collaborators/{id}/reviews",
+            get(list_collaborator_reviews_handler),
+        )
+        .route(
+            "/collaborator/portfolio",
+            post(upload_portfolio_item_handler).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .route(
+            "/collaborators/{id}/portfolio",
+            get(list_portfolio_handler),
+        )
+        .route(
+            "/portfolio/{item_id}/file",
+            get(get_portfolio_file_handler),
+        )
+        .route("/support/tickets", post(create_support_ticket_handler))
+        .route("/support/tickets/mine", get(list_my_tickets_handler))
+        .route("/admin/support/tickets", get(list_admin_tickets_handler))
+        .route(
+            "/admin/support/tickets/{id}/reply",
+            post(reply_support_ticket_handler),
+        )
+}
+
+pub fn payment_routes() -> Router {
+    Router::new()
+        .route(
+            "/requests/{id}/payments/intent",
+            post(create_payment_intent_handler),
+        )
+        .route("/requests/{id}/payments", get(list_request_payments_handler))
+        .route("/payments/webhook/conekta", post(conekta_webhook_handler))
+        .route("/invoices/request", post(request_invoice_handler))
+        .route("/invoices/mine", get(list_my_invoices_handler))
+}
+
 pub fn create_app(
     user_repo: UserRepository,
     colab_repo: CollaboratorRepository,
     business_repo: BussinesRepository,
+    reset_repo: PasswordResetRepository,
 ) -> Router {
-    Router::new()
-        .merge(auth_routes(user_repo.clone()))
+    let mailer: Arc<dyn PasswordResetMailer> = Arc::new(DevLogMailer);
+    create_app_with_mailer(user_repo, colab_repo, business_repo, reset_repo, mailer)
+}
+
+pub fn create_app_with_mailer(
+    user_repo: UserRepository,
+    colab_repo: CollaboratorRepository,
+    business_repo: BussinesRepository,
+    reset_repo: PasswordResetRepository,
+    mailer: Arc<dyn PasswordResetMailer>,
+) -> Router {
+    let api_router = Router::new()
+        .route("/health", get(health_handler))
+        .merge(auth_routes())
+        .merge(catalog_routes())
         .merge(collaborator_routes())
-        .merge(admin_routes())
+        .merge(admin_routes());
+
+    Router::new()
+        .nest("/api", api_router)
         .layer(Extension(user_repo))
         .layer(Extension(colab_repo))
         .layer(Extension(business_repo))
+        .layer(Extension(reset_repo))
+        .layer(Extension(mailer))
+}
+
+pub fn create_full_app(
+    user_repo: UserRepository,
+    colab_repo: CollaboratorRepository,
+    business_repo: BussinesRepository,
+    reset_repo: PasswordResetRepository,
+    req_repo: ServiceRequestRepository,
+    eng_repo: EngagementRepository,
+    pay_repo: PaymentRepository,
+) -> Router {
+    let mailer: Arc<dyn PasswordResetMailer> = Arc::new(DevLogMailer);
+    let api_router = Router::new()
+        .route("/health", get(health_handler))
+        .merge(auth_routes())
+        .merge(catalog_routes())
+        .merge(collaborator_routes())
+        .merge(admin_routes())
+        .merge(service_request_routes())
+        .merge(engagement_routes())
+        .merge(payment_routes());
+
+    Router::new()
+        .nest("/api", api_router)
+        .layer(Extension(user_repo))
+        .layer(Extension(colab_repo))
+        .layer(Extension(business_repo))
+        .layer(Extension(reset_repo))
+        .layer(Extension(req_repo))
+        .layer(Extension(eng_repo))
+        .layer(Extension(pay_repo))
+        .layer(Extension(mailer))
 }

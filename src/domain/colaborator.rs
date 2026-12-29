@@ -25,6 +25,9 @@ pub struct Colaborator {
     pub user_id: Uuid,
     pub registrated_at: DateTime<Utc>,
     pub state: VerifyStatus,
+    pub rejection_reason: Option<String>,
+    pub reviewed_at: Option<DateTime<Utc>>,
+    pub reviewed_by: Option<Uuid>,
 }
 
 impl Colaborator {
@@ -34,37 +37,9 @@ impl Colaborator {
             user_id,
             registrated_at: Utc::now(),
             state: VerifyStatus::UserOnly,
+            rejection_reason: None,
+            reviewed_at: None,
+            reviewed_by: None,
         }
     }
 }
-
-
-/*
- TABLA COLABORADOR
-
- CORABORADOR_ID | Usuario_id | Fecha de registro | ID DE NEGOCIO(s) | INE | COMPROBANTE | CARTA POLICIA | FOTOSELFIE
-TABLA DE NEGOCIOS:
-
- NEGOCIO_ID | HORARIO | CATEGORIA | DIRECCION | NOMBRE | TRANSPORTE | COORDENADAS
-
-PROCESO DE REGISTRO:
-
-- Se inicia sesion como usuario.
-- Se manda info del negocio:
-    * Nombre de negocio.
-    * Direccion del negocio.
-    * Categoria y Tareas (Precios.)
-    * Maletin
-
-- Se manda info de Horarios Y facilidades.
-
-
-- Se manda informacion de verificacion:
-  * INE
-  * COMPROBANTE DE DOMICILIO.
-  * CARTA POLICIA.
-  * FOTO
-
-- REVISION MANUAL
-
- */

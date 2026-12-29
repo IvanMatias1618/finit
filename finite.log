@@ -1,5 +1,7 @@
 Starting Finite backend server...
-Connecting to database at: postgres://postgres@localhost:5432/postgres
+⚠️  [WARN] JWT_SECRET no está definido; usando clave insegura solo para desarrollo.
+Connecting to database...
 Database connected successfully.
-Database schema verified.
+Database migrations applied.
+⚠️  [WARN] ADMIN_PASSWORD no está definido; usando contraseña por defecto solo para desarrollo.
 Server running on http://0.0.0.0:3000

@@ -52,42 +52,9 @@ pub async fn setup_database() -> Result<PgPool, Box<dyn std::error::Error>> {
         .connect(&target_url)
         .await?;
 
-    // 3. Crear las tablas necesarias (users, collaborators, businesses) con advisory lock
+    // 3. Ejecutar migraciones versionadas con advisory lock
     let _ = test_pool.execute("SELECT pg_advisory_lock(888888)").await;
-    let create_table_sql = r#"
-        CREATE TABLE IF NOT EXISTS users (
-            id UUID PRIMARY KEY,
-            name VARCHAR(255) NOT NULL,
-            rol VARCHAR(50) NOT NULL,
-            hash TEXT NOT NULL,
-            email VARCHAR(255) NOT NULL UNIQUE,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        );
-
-        CREATE TABLE IF NOT EXISTS collaborators (
-            id UUID PRIMARY KEY,
-            user_id UUID NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
-            registrated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            state VARCHAR(50) NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS businesses (
-            id UUID PRIMARY KEY,
-            colaborator_id UUID NOT NULL UNIQUE REFERENCES collaborators(id) ON DELETE CASCADE,
-            name VARCHAR(255) NOT NULL,
-            address VARCHAR(255) NOT NULL,
-            category VARCHAR(50) NOT NULL,
-            status VARCHAR(50) NOT NULL,
-            services JSONB NOT NULL DEFAULT '[]',
-            inventory TEXT,
-            schedule TEXT,
-            transport TEXT,
-            coverage TEXT,
-            coordinates TEXT
-        );
-    "#;
-
-    test_pool.execute(create_table_sql).await?;
+    sqlx::migrate!("./migrations").run(&test_pool).await?;
     let _ = test_pool.execute("SELECT pg_advisory_unlock(888888)").await;
 
     Ok(test_pool)
@@ -111,6 +78,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hash: "$2b$10$abcdefghijklmnopqrstuv".to_string(),
         email: "test_main@example.com".to_string(),
         created_at: chrono::Utc::now(),
+        terms_accepted_at: Some(chrono::Utc::now()),
+        terms_version: Some(Finite::domain::user::CURRENT_TERMS_VERSION.to_string()),
     };
 
     println!("Guardando usuario de prueba: {} ({})", test_user.name, test_user.email);
@@ -161,6 +130,8 @@ mod tests {
             hash: "$2b$10$hashvalue".to_string(),
             email: email.clone(),
             created_at: chrono::Utc::now(),
+            terms_accepted_at: Some(chrono::Utc::now()),
+            terms_version: Some(Finite::domain::user::CURRENT_TERMS_VERSION.to_string()),
         };
 
         // Create
@@ -196,6 +167,8 @@ mod tests {
             hash: "$2b$10$hashvalue".to_string(),
             email,
             created_at: chrono::Utc::now(),
+            terms_accepted_at: Some(chrono::Utc::now()),
+            terms_version: Some(Finite::domain::user::CURRENT_TERMS_VERSION.to_string()),
         };
         user_repo.create(&user).await?;
 

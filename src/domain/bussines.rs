@@ -122,7 +122,7 @@ pub struct Bussines {
     pub address: String,
     pub category: BussinesCategory,
     pub status: BussinesStatus,
-    #[ts(type = "Array<BusinessTask>")]
+    #[ts(as = "Vec<BusinessTask>")]
     pub services: sqlx::types::Json<Vec<BusinessTask>>,
     pub inventory: Option<String>,
     pub schedule: Option<String>,

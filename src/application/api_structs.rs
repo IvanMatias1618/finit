@@ -1,6 +1,6 @@
 use crate::domain::bussines::{Bussines, BussinesCategory};
 use crate::domain::colaborator::{Colaborator, VerifyStatus};
-use crate::domain::documentation::DocumentInfo;
+use crate::domain::documentation::{DocumentInfo, ImageType};
 use crate::domain::tasks::BusinessTask;
 use crate::domain::user::{Rol, UserProfile};
 use chrono::{DateTime, Utc};
@@ -10,7 +10,6 @@ use uuid::Uuid;
 
 // PAYLOADS
 
-// Estructura de petición para el inicio de sesión
 #[derive(Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct LoginRequest {
@@ -18,13 +17,26 @@ pub struct LoginRequest {
     pub password: String,
 }
 
-// Estructura de petición para el registro de un nuevo usuario
 #[derive(Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct RegisterRequest {
     pub name: String,
     pub email: String,
     pub password: String,
+    pub terms_accepted: bool,
+}
+
+#[derive(Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ForgotPasswordRequest {
+    pub email: String,
+}
+
+#[derive(Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ResetPasswordRequest {
+    pub token: String,
+    pub new_password: String,
 }
 
 /// Datos iniciales del negocio para el onboarding del colaborador (Paso 2)
@@ -70,6 +82,20 @@ pub struct AuthResponse {
     pub token: String,
     pub user_id: String,
     pub rol: Rol,
+    pub user: UserProfile,
+}
+
+#[derive(Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MessageResponse {
+    pub message: String,
+}
+
+#[derive(Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct HealthResponse {
+    pub status: String,
+    pub database: String,
 }
 
 /// Estado actual del onboarding y perfil del colaborador
@@ -78,6 +104,8 @@ pub struct AuthResponse {
 pub struct CollaboratorStatusResponse {
     pub collaborator: Colaborator,
     pub business: Option<Bussines>,
+    pub uploaded_documents: Vec<DocumentInfo>,
+    pub missing_documents: Vec<ImageType>,
 }
 
 /// Respuesta tras subir un documento de verificación
@@ -87,6 +115,8 @@ pub struct DocumentUploadResponse {
     pub image_type: String,
     pub file_path: String,
     pub current_state: VerifyStatus,
+    pub uploaded_documents: Vec<ImageType>,
+    pub missing_documents: Vec<ImageType>,
 }
 
 /// Resumen de colaborador en espera de revisión para el panel de administración

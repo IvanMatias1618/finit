@@ -1,1 +1,5 @@
 /target
+.env
+.finite.pid
+finite.log
+/DOCS

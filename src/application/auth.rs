@@ -1,52 +1,117 @@
-use crate::domain::errors::AccountError;
+use crate::domain::errors::{AccountError, AccountResult};
+use crate::domain::user::Rol;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::env;
+use std::sync::Once;
 use uuid::Uuid;
 
-pub fn get_jwt_secret() -> String {
-    env::var("JWT_SECRET").unwrap_or_else(|_| "Secret".to_string())
+const DEV_FALLBACK_JWT_SECRET: &str = "dev-only-insecure-jwt-secret-change-me";
+const MIN_PROD_JWT_SECRET_LEN: usize = 32;
+static WARN_DEV_SECRET_ONCE: Once = Once::new();
+
+pub fn is_production() -> bool {
+    matches!(
+        env::var("APP_ENV").ok().as_deref(),
+        Some("production") | Some("prod")
+    )
+}
+
+/// Valida y obtiene el secreto JWT desde el entorno.
+/// En producción (`APP_ENV=production`) exige que exista y tenga al menos 32 caracteres.
+pub fn get_jwt_secret() -> AccountResult<String> {
+    match env::var("JWT_SECRET") {
+        Ok(secret) if !secret.trim().is_empty() => {
+            if is_production() && secret.trim().len() < MIN_PROD_JWT_SECRET_LEN {
+                return Err(AccountError::InternalError(
+                    "JWT_SECRET debe tener al menos 32 caracteres en producción.".to_string(),
+                ));
+            }
+            Ok(secret)
+        }
+        _ => {
+            if is_production() {
+                Err(AccountError::InternalError(
+                    "JWT_SECRET es obligatorio cuando APP_ENV=production.".to_string(),
+                ))
+            } else {
+                WARN_DEV_SECRET_ONCE.call_once(|| {
+                    eprintln!(
+                        "⚠️  [WARN] JWT_SECRET no está definido; usando clave insegura solo para desarrollo."
+                    );
+                });
+                Ok(DEV_FALLBACK_JWT_SECRET.to_string())
+            }
+        }
+    }
+}
+
+/// Verifica la configuración de JWT al iniciar el servidor para fallar rápido en producción.
+pub fn validate_jwt_config_on_startup() -> AccountResult<()> {
+    let _ = get_jwt_secret()?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claims {
     pub sub: String,
+    pub rol: Rol,
     pub exp: usize,
 }
 
-pub fn generate_jwt(user_id: &str) -> String {
+pub fn generate_jwt(user_id: &str, rol: Rol) -> AccountResult<String> {
+    let exp = chrono::Utc::now()
+        .checked_add_signed(chrono::Duration::hours(24))
+        .ok_or_else(|| AccountError::InternalError("Error calculando expiración del token.".to_string()))?
+        .timestamp() as usize;
+
     let claims = Claims {
         sub: user_id.to_string(),
-        exp: chrono::Utc::now()
-            .checked_add_signed(chrono::Duration::hours(24))
-            .unwrap()
-            .timestamp() as usize,
+        rol,
+        exp,
     };
-    let secret = get_jwt_secret();
+    let secret = get_jwt_secret()?;
     encode(
         &Header::default(),
         &claims,
         &EncodingKey::from_secret(secret.as_bytes()),
     )
-    .unwrap()
+    .map_err(|e| AccountError::InternalError(format!("Error firmando token JWT: {}", e)))
 }
 
-pub fn verify_jwt(token: &str) -> Result<Claims, jsonwebtoken::errors::Error> {
-    let secret = get_jwt_secret();
+pub fn verify_jwt(token: &str) -> AccountResult<Claims> {
+    let secret = get_jwt_secret()?;
     let token_data = decode::<Claims>(
         token,
         &DecodingKey::from_secret(secret.as_bytes()),
         &Validation::default(),
-    )?;
+    )
+    .map_err(|e| AccountError::Unauthorized(format!("Token JWT inválido o expirado: {}", e)))?;
     Ok(token_data.claims)
+}
+
+/// Genera un par (token en claro de 256 bits en hex, hash SHA-256 en hex) para recuperación de contraseña.
+pub fn generate_reset_token() -> (String, String) {
+    let raw = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let hash = hash_reset_token(&raw);
+    (raw, hash)
+}
+
+/// Calcula el hash SHA-256 en hexadecimal de un token de recuperación.
+pub fn hash_reset_token(raw_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw_token.as_bytes());
+    hex::encode(hasher.finalize())
 }
 
 /// Extractor de Axum para autenticar rutas protegidas mediante Bearer Token JWT
 #[derive(Debug, Clone)]
 pub struct AuthUser {
     pub user_id: Uuid,
+    pub rol: Rol,
 }
 
 impl<S> FromRequestParts<S> for AuthUser
@@ -72,15 +137,48 @@ where
             ));
         };
 
-        let claims = verify_jwt(token).map_err(|e| {
-            AccountError::Unauthorized(format!("Token JWT inválido o expirado: {}", e))
-        })?;
+        let claims = verify_jwt(token)?;
 
         let user_id = Uuid::parse_str(&claims.sub).map_err(|_| {
             AccountError::Unauthorized("Identificador de usuario inválido en el token.".to_string())
         })?;
 
-        Ok(AuthUser { user_id })
+        Ok(AuthUser {
+            user_id,
+            rol: claims.rol,
+        })
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_jwt_roundtrip_preserves_role() {
+        let user_id = Uuid::new_v4().to_string();
+        let token = generate_jwt(&user_id, Rol::Client).expect("Debe generar JWT");
+        let claims = verify_jwt(&token).expect("Debe verificar JWT");
+
+        assert_eq!(claims.sub, user_id);
+        assert_eq!(claims.rol, Rol::Client);
+        assert!(claims.exp > chrono::Utc::now().timestamp() as usize);
+    }
+
+    #[test]
+    fn test_verify_jwt_rejects_tampered_token() {
+        let user_id = Uuid::new_v4().to_string();
+        let token = generate_jwt(&user_id, Rol::Client).expect("Debe generar JWT");
+        let tampered = format!("{}x", token);
+        assert!(verify_jwt(&tampered).is_err());
+    }
+
+    #[test]
+    fn test_reset_token_hash_is_deterministic_and_64_hex() {
+        let (raw, hash) = generate_reset_token();
+        assert_eq!(raw.len(), 64);
+        assert_eq!(hash.len(), 64);
+        assert_ne!(raw, hash);
+        assert_eq!(hash_reset_token(&raw), hash);
+    }
+}

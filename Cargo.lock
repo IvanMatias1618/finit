@@ -6,17 +6,21 @@ version = 4
 name = "Finite"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "axum",
  "bcrypt",
+ "bytes",
  "chrono",
  "dotenvy",
+ "hex",
+ "http-body-util",
  "jsonwebtoken",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "thiserror",
  "tokio",
+ "tower",
  "tower-http",
  "ts-rs",
  "uuid",
@@ -35,17 +39,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "819e7219dbd41043ac279b19830f2efc897156490d7fd6ea916720117ee66311"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "async-trait"
-version = "0.1.91"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae36dc4177970ef04fde5178d3e2429882def40e57a451f919c098f72baa6cec"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.3",
 ]
 
 [[package]]

@@ -6,7 +6,9 @@ use crate::application::api_structs::{
 use crate::application::auth::AuthUser;
 use crate::domain::bussines::Bussines;
 use crate::domain::colaborator::{Colaborator, VerifyStatus};
-use crate::domain::documentation::{ImageType, Writter};
+use crate::domain::documentation::{
+    detect_allowed_extension, ImageType, Writter, MAX_DOCUMENT_SIZE_BYTES,
+};
 use crate::domain::errors::{AccountError, AccountResult};
 use crate::domain::user::{Rol, UserProfile};
 use crate::repository::bussines_repository::BussinesRepository;
@@ -63,9 +65,14 @@ pub async fn get_collaborator_status_handler(
         .await
         .map_err(|e| AccountError::InternalError(format!("Error consultando negocio: {}", e)))?;
 
+    let uploaded_documents = Writter::find_collaborator_documents(collaborator.id).await;
+    let missing_documents = ImageType::missing_from(&uploaded_documents);
+
     Ok(Json(CollaboratorStatusResponse {
         collaborator,
         business,
+        uploaded_documents,
+        missing_documents,
     }))
 }
 
@@ -77,6 +84,19 @@ pub async fn register_business_handler(
     Extension(business_repo): Extension<BussinesRepository>,
     Json(payload): Json<CreateBusinessRequest>,
 ) -> AccountResult<impl IntoResponse> {
+    let business_name = payload.name.trim().to_string();
+    let business_address = payload.address.trim().to_string();
+    if business_name.chars().count() < 2 {
+        return Err(AccountError::BusinessError(
+            "El nombre del negocio debe tener al menos 2 caracteres.".to_string(),
+        ));
+    }
+    if business_address.chars().count() < 5 {
+        return Err(AccountError::BusinessError(
+            "La dirección del negocio debe tener al menos 5 caracteres.".to_string(),
+        ));
+    }
+
     let collaborator = colab_repo
         .find_by_user_id(auth.user_id)
         .await
@@ -94,8 +114,8 @@ pub async fn register_business_handler(
             business_repo
                 .update_details(
                     b.id,
-                    &payload.name,
-                    &payload.address,
+                    &business_name,
+                    &business_address,
                     &payload.category,
                     &services_json,
                     payload.inventory.as_deref(),
@@ -106,8 +126,8 @@ pub async fn register_business_handler(
         None => {
             let mut new_b = Bussines::new(
                 collaborator.id,
-                payload.name,
-                payload.address,
+                business_name,
+                business_address,
                 payload.category,
                 payload.services,
             );
@@ -188,7 +208,6 @@ pub async fn upload_document_handler(
 
     let mut doc_type_str: Option<String> = None;
     let mut file_bytes: Option<Vec<u8>> = None;
-    let mut file_ext: String = "jpg".to_string();
 
     while let Some(field) = multipart
         .next_field()
@@ -203,9 +222,6 @@ pub async fn upload_document_handler(
                 .map_err(|e| AccountError::DocumentError(format!("Error leyendo tipo de documento: {}", e)))?;
             doc_type_str = Some(text);
         } else if name == "file" || name == "image" {
-            if let Some(ext) = field.file_name().and_then(|f| f.rsplit('.').next()) {
-                file_ext = ext.to_lowercase();
-            }
             let bytes = field
                 .bytes()
                 .await
@@ -226,31 +242,63 @@ pub async fn upload_document_handler(
         AccountError::DocumentError("Debe incluir el archivo binario en el campo 'file'.".to_string())
     })?;
 
-    // Validamos extensiones comunes
-    if !["jpg", "jpeg", "png", "webp", "pdf"].contains(&file_ext.as_str()) {
+    if bytes.is_empty() {
         return Err(AccountError::DocumentError(
-            "Extensión de archivo no permitida. Use jpg, png, webp o pdf.".to_string(),
+            "El archivo subido está vacío.".to_string(),
         ));
     }
 
-    // Guardamos en disco usando Writter
+    if bytes.len() > MAX_DOCUMENT_SIZE_BYTES {
+        return Err(AccountError::DocumentError(
+            "El archivo supera el tamaño máximo permitido (10 MB).".to_string(),
+        ));
+    }
+
+    // Validación real por magic bytes (no solo extensión declarada)
+    let file_ext = detect_allowed_extension(&bytes).ok_or_else(|| {
+        AccountError::DocumentError(
+            "Formato de archivo no permitido o inválido. Use JPG, PNG, WEBP o PDF.".to_string(),
+        )
+    })?;
+
+    // Guardamos en disco usando Writter (reemplaza versión previa del mismo tipo)
     let writter = Writter::new(collaborator.id);
     let saved_path = writter
-        .save(image_type, &file_ext, &bytes)
+        .save(image_type, file_ext, &bytes)
         .await
         .map_err(|e| AccountError::InternalError(format!("Error guardando archivo en disco: {}", e)))?;
 
-    // Actualizamos el estado del colaborador a WaitingRevision si completó la subida
-    let next_state = VerifyStatus::WaitingRevision;
-    colab_repo
-        .update_state(collaborator.id, next_state)
-        .await
-        .map_err(|e| AccountError::InternalError(format!("Error actualizando estado: {}", e)))?;
+    // Verificamos los 4 documentos requeridos antes de pasar a WaitingRevision
+    // (permite subir documento por documento en distintas sesiones)
+    let uploaded_docs = Writter::find_collaborator_documents(collaborator.id).await;
+    let uploaded_documents = ImageType::uploaded_types(&uploaded_docs);
+    let missing_documents = ImageType::missing_from(&uploaded_docs);
+    let all_required_uploaded = missing_documents.is_empty();
+
+    let next_state = if all_required_uploaded
+        && !matches!(
+            collaborator.state,
+            VerifyStatus::OnRevision | VerifyStatus::Verified
+        )
+    {
+        VerifyStatus::WaitingRevision
+    } else {
+        collaborator.state
+    };
+
+    if next_state != collaborator.state {
+        colab_repo
+            .record_review(collaborator.id, next_state, None, None)
+            .await
+            .map_err(|e| AccountError::InternalError(format!("Error actualizando estado: {}", e)))?;
+    }
 
     Ok(Json(DocumentUploadResponse {
         image_type: image_type.as_str().to_string(),
         file_path: saved_path,
         current_state: next_state,
+        uploaded_documents,
+        missing_documents,
     }))
 }
 
@@ -387,6 +435,41 @@ pub async fn get_collaborator_document_file_handler(
     Ok((StatusCode::OK, [(header::CONTENT_TYPE, content_type)], bytes))
 }
 
+async fn sync_user_role_after_review(
+    user_repo: &UserRepository,
+    user_id: Uuid,
+    new_state: VerifyStatus,
+) -> AccountResult<()> {
+    let target_rol = match new_state {
+        VerifyStatus::Verified => Some(Rol::Collaborator),
+        VerifyStatus::Rejected => Some(Rol::Client),
+        _ => None,
+    };
+
+    if let Some(rol) = target_rol {
+        let user = user_repo
+            .find_by_id(user_id)
+            .await
+            .map_err(|e| AccountError::InternalError(format!("Error consultando usuario: {}", e)))?;
+        // Nunca degradamos o alteramos el rol de un Administrador
+        if let Some(u) = user {
+            if u.rol != Rol::Admin {
+                user_repo
+                    .update_rol(user_id, rol)
+                    .await
+                    .map_err(|e| {
+                        AccountError::InternalError(format!(
+                            "Error actualizando rol del usuario: {}",
+                            e
+                        ))
+                    })?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Handler de administración para verificar/cambiar el estado de un colaborador
 /// POST /api/admin/collaborators/:id/verify
 pub async fn verify_collaborator_handler(
@@ -399,23 +482,12 @@ pub async fn verify_collaborator_handler(
     ensure_admin(auth.user_id, &user_repo).await?;
 
     let updated_colab = colab_repo
-        .update_state(colab_id, payload.state)
+        .record_review(colab_id, payload.state, Some(auth.user_id), None)
         .await
         .map_err(|e| AccountError::InternalError(format!("Error actualizando estado del colaborador: {}", e)))?
         .ok_or_else(|| AccountError::CollaboratorError("Colaborador no encontrado.".to_string()))?;
 
-    // Si fue aprobado y verificado, actualizamos el rol del usuario a Collaborator
-    if payload.state == VerifyStatus::Verified {
-        user_repo
-            .update_rol(updated_colab.user_id, Rol::Collaborator)
-            .await
-            .map_err(|e| AccountError::InternalError(format!("Error actualizando rol del usuario: {}", e)))?;
-    } else if payload.state == VerifyStatus::Rejected {
-        user_repo
-            .update_rol(updated_colab.user_id, Rol::Client)
-            .await
-            .map_err(|e| AccountError::InternalError(format!("Error actualizando rol del usuario: {}", e)))?;
-    }
+    sync_user_role_after_review(&user_repo, updated_colab.user_id, payload.state).await?;
 
     Ok(Json(updated_colab))
 }
@@ -431,15 +503,12 @@ pub async fn approve_collaborator_handler(
     ensure_admin(auth.user_id, &user_repo).await?;
 
     let updated_colab = colab_repo
-        .update_state(colab_id, VerifyStatus::Verified)
+        .record_review(colab_id, VerifyStatus::Verified, Some(auth.user_id), None)
         .await
         .map_err(|e| AccountError::InternalError(format!("Error aprobando colaborador: {}", e)))?
         .ok_or_else(|| AccountError::CollaboratorError("Colaborador no encontrado.".to_string()))?;
 
-    user_repo
-        .update_rol(updated_colab.user_id, Rol::Collaborator)
-        .await
-        .map_err(|e| AccountError::InternalError(format!("Error actualizando rol del usuario: {}", e)))?;
+    sync_user_role_after_review(&user_repo, updated_colab.user_id, VerifyStatus::Verified).await?;
 
     Ok((StatusCode::OK, Json(updated_colab)))
 }
@@ -451,20 +520,21 @@ pub async fn reject_collaborator_handler(
     Path(colab_id): Path<Uuid>,
     Extension(colab_repo): Extension<CollaboratorRepository>,
     Extension(user_repo): Extension<UserRepository>,
-    _payload: Option<Json<RejectCollaboratorRequest>>,
+    payload: Option<Json<RejectCollaboratorRequest>>,
 ) -> AccountResult<impl IntoResponse> {
     ensure_admin(auth.user_id, &user_repo).await?;
 
+    let reason = payload
+        .as_ref()
+        .and_then(|Json(req)| req.reason.as_deref());
+
     let updated_colab = colab_repo
-        .update_state(colab_id, VerifyStatus::Rejected)
+        .record_review(colab_id, VerifyStatus::Rejected, Some(auth.user_id), reason)
         .await
         .map_err(|e| AccountError::InternalError(format!("Error rechazando colaborador: {}", e)))?
         .ok_or_else(|| AccountError::CollaboratorError("Colaborador no encontrado.".to_string()))?;
 
-    user_repo
-        .update_rol(updated_colab.user_id, Rol::Client)
-        .await
-        .map_err(|e| AccountError::InternalError(format!("Error actualizando rol del usuario: {}", e)))?;
+    sync_user_role_after_review(&user_repo, updated_colab.user_id, VerifyStatus::Rejected).await?;
 
     Ok((StatusCode::OK, Json(updated_colab)))
 }
