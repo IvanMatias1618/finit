@@ -40,6 +40,8 @@ fn build_cors_layer() -> CorsLayer {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Prefiere .finit.env en la carpeta raíz (fuera del repo Git); fallback a finit/.env
+    dotenvy::from_filename("../.finit.env").ok();
     dotenv().ok();
 
     println!("Starting Finite backend server...");

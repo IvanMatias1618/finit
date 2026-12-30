@@ -1,7 +1,0 @@
-Starting Finite backend server...
-⚠️  [WARN] JWT_SECRET no está definido; usando clave insegura solo para desarrollo.
-Connecting to database...
-Database connected successfully.
-Database migrations applied.
-⚠️  [WARN] ADMIN_PASSWORD no está definido; usando contraseña por defecto solo para desarrollo.
-Server running on http://0.0.0.0:3000

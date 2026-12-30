@@ -1,5 +1,7 @@
 /target
 .env
+.finit.env
 .finite.pid
 finite.log
+.commit
 /DOCS

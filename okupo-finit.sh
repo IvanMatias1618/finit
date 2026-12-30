@@ -35,21 +35,40 @@ PIDS_DIR="${OKUPO_RUN_DIR:-${HOME}/.okupo_run}"
 REPO_BACKEND_URL="${OKUPO_BACKEND_REPO:-https://github.com/IvanMatias1618/finit.git}"
 REPO_FRONTEND_URL="${OKUPO_FRONTEND_REPO:-https://github.com/IvanMatias1618/okupo.git}"
 
-FINITE_ENV="${DIR_FINITE}/.env"
+# Archivos de entorno fuera de los repos Git (con fallback retrocompatible dentro de cada repo)
+if [[ -n "${OKUPO_FINIT_ENV:-}" ]]; then
+    FINITE_ENV="$OKUPO_FINIT_ENV"
+elif [[ -f "${PROJECTS_DIR}/.finit.env" ]]; then
+    FINITE_ENV="${PROJECTS_DIR}/.finit.env"
+elif [[ -f "${DIR_FINITE}/.env" ]]; then
+    FINITE_ENV="${DIR_FINITE}/.env"
+else
+    FINITE_ENV="${PROJECTS_DIR}/.finit.env"
+fi
 FINITE_ENV_EXAMPLE="${DIR_FINITE}/.env.example"
+
+if [[ -n "${OKUPO_FRONT_ENV:-}" ]]; then
+    FRONT_ENV="$OKUPO_FRONT_ENV"
+elif [[ -f "${PROJECTS_DIR}/.okupo.env" ]]; then
+    FRONT_ENV="${PROJECTS_DIR}/.okupo.env"
+elif [[ -f "${DIR_FRONT}/.env" ]]; then
+    FRONT_ENV="${DIR_FRONT}/.env"
+else
+    FRONT_ENV="${PROJECTS_DIR}/.okupo.env"
+fi
 
 # PostgreSQL local opcional (~/.postgres/data)
 DIR_PG_DATA="${HOME}/.postgres/data"
 PG_LOGFILE="${HOME}/.postgres/logfile"
 
-# Archivos de logs y PIDs
-LOG_BACKEND="${DIR_FINITE}/finite.log"
-LOG_FRONTEND="${DIR_FRONT}/frontend.log"
-PID_BACKEND="${DIR_FINITE}/.finite.pid"
+# Archivos de logs y PIDs (en la carpeta raíz, fuera de los repos Git)
+LOG_BACKEND="${OKUPO_BACKEND_LOG:-${PROJECTS_DIR}/finite.log}"
+LOG_FRONTEND="${OKUPO_FRONTEND_LOG:-${PROJECTS_DIR}/frontend.log}"
+PID_BACKEND="${OKUPO_BACKEND_PID:-${PROJECTS_DIR}/.finite.pid}"
 PID_FRONTEND="${PIDS_DIR}/frontend.pid"
 BACKEND_STATE_FILE="${PIDS_DIR}/backend.db"
 
-# Valores por defecto (se sobreescriben al leer finit/.env)
+# Valores por defecto (se sobreescriben al leer FINITE_ENV)
 APP_ENV="development"
 DATABASE_URL="postgres://postgres:postgres@localhost:5432/postgres"
 DB_HOST="localhost"
@@ -64,6 +83,9 @@ ADMIN_PASSWORD=""
 ALLOWED_ORIGINS="http://localhost:5173,http://127.0.0.1:5173"
 PUBLIC_APP_URL="http://localhost:5173"
 PASSWORD_RESET_TTL_MINUTES=""
+RESEND_API_KEY=""
+RESEND_FROM=""
+SUPPORT_EMAIL=""
 BACKEND_PORT="${BACKEND_PORT:-3000}"
 FRONTEND_PORT="${FRONTEND_PORT:-5173}"
 DEV_DEFAULT_ADMIN_PASS="admin123"
@@ -227,11 +249,42 @@ load_env_file() {
             ALLOWED_ORIGINS) ALLOWED_ORIGINS="$val" ;;
             PUBLIC_APP_URL)  PUBLIC_APP_URL="$val" ;;
             PASSWORD_RESET_TTL_MINUTES) PASSWORD_RESET_TTL_MINUTES="$val" ;;
+            RESEND_API_KEY)  RESEND_API_KEY="$val" ;;
+            RESEND_FROM)     RESEND_FROM="$val" ;;
+            SUPPORT_EMAIL)   SUPPORT_EMAIL="$val" ;;
         esac
     done < "$FINITE_ENV"
 
     parse_database_url "$DATABASE_URL"
     MAIN_DB_NAME="$DB_NAME"
+}
+
+# Exporta variables VITE_* desde FRONT_ENV de forma segura sin ejecutar código shell
+export_front_env() {
+    [[ -f "$FRONT_ENV" ]] || return 0
+    local line key val
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" =~ ^[[:space:]]*$ ]] && continue
+        [[ "$line" =~ ^[[:space:]]*# ]] && continue
+        [[ "$line" != *=* ]] && continue
+
+        key="${line%%=*}"
+        val="${line#*=}"
+        key="${key#export }"
+        key="$(printf '%s' "$key" | tr -d '[:space:]')"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+
+        if [[ "$val" =~ ^\"(.*)\"$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        elif [[ "$val" =~ ^\'(.*)\'$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        fi
+
+        if [[ "$key" =~ ^VITE_[A-Za-z0-9_]+$ ]]; then
+            export "${key}=${val}"
+        fi
+    done < "$FRONT_ENV"
 }
 
 parse_database_url() {
@@ -728,6 +781,9 @@ start_backend() {
         [[ -n "$JWT_SECRET" ]] && export JWT_SECRET="$JWT_SECRET"
         [[ -n "$ADMIN_PASSWORD" ]] && export ADMIN_PASSWORD="$ADMIN_PASSWORD"
         [[ -n "$PASSWORD_RESET_TTL_MINUTES" ]] && export PASSWORD_RESET_TTL_MINUTES="$PASSWORD_RESET_TTL_MINUTES"
+        [[ -n "$RESEND_API_KEY" ]] && export RESEND_API_KEY="$RESEND_API_KEY"
+        [[ -n "$RESEND_FROM" ]] && export RESEND_FROM="$RESEND_FROM"
+        [[ -n "$SUPPORT_EMAIL" ]] && export SUPPORT_EMAIL="$SUPPORT_EMAIL"
         if command -v setsid >/dev/null 2>&1; then
             nohup setsid "$bin" >"$LOG_BACKEND" 2>&1 </dev/null & echo $! >"$PID_BACKEND"
         else
@@ -798,11 +854,15 @@ start_frontend() {
 
     mkdir -p "$PIDS_DIR"
     info "Lanzando Vite dev server en segundo plano..."
-    if command -v setsid >/dev/null 2>&1; then
-        (cd "$DIR_FRONT" && nohup setsid npm run dev -- --host 0.0.0.0 --port "$FRONTEND_PORT" >"$LOG_FRONTEND" 2>&1 </dev/null & echo $! >"$PID_FRONTEND")
-    else
-        (cd "$DIR_FRONT" && nohup npm run dev -- --host 0.0.0.0 --port "$FRONTEND_PORT" >"$LOG_FRONTEND" 2>&1 </dev/null & echo $! >"$PID_FRONTEND")
-    fi
+    (
+        cd "$DIR_FRONT" || exit 1
+        export_front_env
+        if command -v setsid >/dev/null 2>&1; then
+            nohup setsid npm run dev -- --host 0.0.0.0 --port "$FRONTEND_PORT" >"$LOG_FRONTEND" 2>&1 </dev/null & echo $! >"$PID_FRONTEND"
+        else
+            nohup npm run dev -- --host 0.0.0.0 --port "$FRONTEND_PORT" >"$LOG_FRONTEND" 2>&1 </dev/null & echo $! >"$PID_FRONTEND"
+        fi
+    )
 
     local new_pid
     new_pid="$(read_pid_file "$PID_FRONTEND" || true)"
@@ -1013,7 +1073,8 @@ cmd_status() {
     printf "\n%b--------------------------------------------------------------------------------%b\n" "$C_DIM" "$C_RESET"
     printf "  Backend dir:   %s\n" "$DIR_FINITE"
     printf "  Frontend dir:  %s\n" "$DIR_FRONT"
-    printf "  Archivo .env:  %s\n" "$FINITE_ENV"
+    printf "  Env backend:   %s\n" "$FINITE_ENV"
+    printf "  Env frontend:  %s\n" "$FRONT_ENV"
     printf "  Log backend:   %s\n" "$LOG_BACKEND"
     printf "  Log frontend:  %s\n" "$LOG_FRONTEND"
     printf "%b--------------------------------------------------------------------------------%b\n\n" "$C_DIM" "$C_RESET"
@@ -1418,6 +1479,12 @@ cmd_doctor() {
     else
         warn "No existe ${FINITE_ENV}. Ejecuta '$0 install' o copia .env.example."
         issues=$((issues + 1))
+    fi
+
+    if [[ -f "$FRONT_ENV" ]]; then
+        ok "Env frontend encontrado: ${FRONT_ENV}"
+    else
+        info "Env frontend no encontrado (${FRONT_ENV}); Vite usará defaults."
     fi
 
     # 5. PostgreSQL
