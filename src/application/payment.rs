@@ -24,6 +24,18 @@ pub fn has_live_conekta_key() -> bool {
         .unwrap_or(false)
 }
 
+/// Bloquea el arranque si se configura una llave real de Conekta antes de implementar
+/// órdenes reales y webhook firmado con idempotencia (ver P0.2).
+pub fn validate_payment_config_on_startup() -> Result<(), Box<dyn std::error::Error>> {
+    if has_live_conekta_key() {
+        return Err(
+            "CONEKTA_PRIVATE_KEY está configurada, pero el flujo real de Conekta y su webhook firmado aún no están implementados. Retira la llave para operar en sandbox explícito."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// POST /api/requests/{id}/payments/intent — Crea intención de pago con split oficial OkupoSplit
 /// Mientras no existan llaves reales de Conekta (ver tareasHumanas/pagos-conekta/solicitud.md),
 /// opera en modo sandbox explícito (`provider = "mock_sandbox"`).
@@ -45,7 +57,14 @@ pub async fn create_payment_intent_handler(
         ));
     }
 
-    let sandbox_mode = !has_live_conekta_key();
+    if has_live_conekta_key() {
+        return Err(AccountError::BadRequest(
+            "Pagos reales con Conekta aún no habilitados: falta integración de órdenes y webhook firmado. Retira CONEKTA_PRIVATE_KEY para usar sandbox."
+                .to_string(),
+        ));
+    }
+
+    let sandbox_mode = true;
     let payment_id = Uuid::new_v4();
     let now = Utc::now();
     let split = OkupoSplit::calculate(req.quoted_price);
@@ -56,16 +75,8 @@ pub async fn create_payment_intent_handler(
         client_id: auth.user_id,
         amount: req.quoted_price,
         currency: "MXN".to_string(),
-        provider: if sandbox_mode {
-            "mock_sandbox".to_string()
-        } else {
-            "conekta".to_string()
-        },
-        provider_ref: if sandbox_mode {
-            Some(format!("sbx_ord_{}", payment_id.simple()))
-        } else {
-            None
-        },
+        provider: "mock_sandbox".to_string(),
+        provider_ref: Some(format!("sbx_ord_{}", payment_id.simple())),
         status: PaymentStatus::Pending,
         split,
         created_at: now,
@@ -77,11 +88,9 @@ pub async fn create_payment_intent_handler(
         .await
         .map_err(|_| AccountError::InternalError("Error creando intención de pago.".to_string()))?;
 
-    let notice = if sandbox_mode {
-        "Modo sandbox activo: no se realizó cargo real. Configura CONEKTA_PRIVATE_KEY (ver tareasHumanas/pagos-conekta/solicitud.md).".to_string()
-    } else {
-        "Orden preparada para Conekta.".to_string()
-    };
+    let notice =
+        "Modo sandbox activo: no se realizó cargo real. La pasarela Conekta se activará cuando estén listos los cargos y el webhook firmado."
+            .to_string();
 
     Ok((
         StatusCode::CREATED,

@@ -415,7 +415,7 @@ async fn test_slices_7_8_9_and_stage2_security_end_to_end() -> Result<(), Box<dy
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    // REQ-NET-03: Lockout temporal tras 5 intentos fallidos de login (cada uno con IP distinta para no chocar con rate limit)
+    // REQ-NET-03: Lockout temporal tras 5 intentos fallidos de login (cada uno con IP distinta vía ConnectInfo)
     for i in 0..5 {
         let mut req = json_req(
             "POST",
@@ -423,10 +423,9 @@ async fn test_slices_7_8_9_and_stage2_security_end_to_end() -> Result<(), Box<dy
             None,
             Some(json!({ "email": c2_email, "password": "WrongPassword!" })),
         );
-        req.headers_mut().insert(
-            "x-forwarded-for",
-            axum::http::HeaderValue::from_str(&format!("198.51.100.{}", i + 1)).unwrap(),
-        );
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            std::net::SocketAddr::from(([198, 51, 100, (i + 1) as u8], 12345)),
+        ));
         let (st, _, _) = call_app(&mut app, req).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
     }
@@ -436,14 +435,13 @@ async fn test_slices_7_8_9_and_stage2_security_end_to_end() -> Result<(), Box<dy
         None,
         Some(json!({ "email": c2_email, "password": password })),
     );
-    locked_req.headers_mut().insert(
-        "x-forwarded-for",
-        axum::http::HeaderValue::from_static("198.51.100.99"),
-    );
+    locked_req.extensions_mut().insert(axum::extract::ConnectInfo(
+        std::net::SocketAddr::from(([198, 51, 100, 99], 12345)),
+    ));
     let (st, _, _) = call_app(&mut app, locked_req).await;
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
 
-    // REQ-NET-03: Rate limiter por IP bloquea intento #11 en /api/auth/login con 429 + Retry-After
+    // REQ-NET-03: Rate limiter por IP (ConnectInfo) bloquea intento #11 en /api/auth/login con 429 + Retry-After
     let mut got_429 = false;
     for _ in 0..12 {
         let mut rl_req = json_req(
@@ -452,10 +450,9 @@ async fn test_slices_7_8_9_and_stage2_security_end_to_end() -> Result<(), Box<dy
             None,
             Some(json!({ "email": "rl@okupo.test", "password": "WrongPassword!" })),
         );
-        rl_req.headers_mut().insert(
-            "x-forwarded-for",
-            axum::http::HeaderValue::from_static("203.0.113.42"),
-        );
+        rl_req.extensions_mut().insert(axum::extract::ConnectInfo(
+            std::net::SocketAddr::from(([203, 0, 113, 42], 12345)),
+        ));
         let (st, hdrs, _) = call_app(&mut app, rl_req).await;
         if st == StatusCode::TOO_MANY_REQUESTS {
             assert!(hdrs.contains_key(header::RETRY_AFTER));

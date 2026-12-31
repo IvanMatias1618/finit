@@ -149,22 +149,38 @@ pub fn match_rate_rule(method: &Method, path: &str) -> Option<RateRule> {
     }
 }
 
+/// Indica si se debe confiar en `X-Forwarded-For` / `X-Real-IP`.
+/// Solo activar (`TRUST_PROXY=true`) cuando el backend corra detrás de un proxy inverso
+/// que sobrescriba dichos encabezados (P1.3).
+pub fn trust_proxy_enabled() -> bool {
+    matches!(
+        env::var("TRUST_PROXY")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    )
+}
+
 fn extract_client_ip(req: &Request) -> String {
-    if let Some(xff) = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(first) = xff.split(',').next().map(str::trim) {
-            if !first.is_empty() {
-                return first.to_string();
+    if trust_proxy_enabled() {
+        if let Some(xff) = req
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+        {
+            if let Some(first) = xff.split(',').next().map(str::trim) {
+                if !first.is_empty() {
+                    return first.to_string();
+                }
             }
         }
-    }
-    if let Some(real_ip) = req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        let trimmed = real_ip.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+        if let Some(real_ip) = req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()) {
+            let trimmed = real_ip.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
         }
     }
     if let Some(ConnectInfo(addr)) = req.extensions().get::<ConnectInfo<SocketAddr>>() {

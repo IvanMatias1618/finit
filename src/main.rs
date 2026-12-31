@@ -2,6 +2,7 @@ use axum::http::{header, HeaderValue, Method};
 use dotenvy::dotenv;
 use Finite::application::auth::{is_production, validate_jwt_config_on_startup};
 use Finite::application::password_reset::validate_mailer_config_on_startup;
+use Finite::application::payment::validate_payment_config_on_startup;
 use Finite::application::router::create_full_app;
 use Finite::domain::user::{Rol, User};
 use Finite::repository::audit_repository::AuditLogRepository;
@@ -52,6 +53,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Valida configuración crítica antes de aceptar tráfico
     validate_jwt_config_on_startup()?;
     validate_mailer_config_on_startup()?;
+    validate_payment_config_on_startup()?;
+    if is_production() {
+        let origins = env::var("ALLOWED_ORIGINS").unwrap_or_default();
+        if origins.trim().is_empty()
+            || origins.contains('*')
+            || origins.contains("localhost")
+            || origins.contains("127.0.0.1")
+        {
+            return Err(
+                "ALLOWED_ORIGINS en producción debe contener solo dominios HTTPS reales (sin '*', localhost ni 127.0.0.1)."
+                    .into(),
+            );
+        }
+        let public_url = env::var("PUBLIC_APP_URL").unwrap_or_default();
+        if public_url.trim().is_empty()
+            || !public_url.starts_with("https://")
+            || public_url.contains("localhost")
+            || public_url.contains("127.0.0.1")
+        {
+            return Err(
+                "PUBLIC_APP_URL en producción debe ser una URL https:// real (sin localhost ni 127.0.0.1)."
+                    .into(),
+            );
+        }
+    }
 
     let database_url = env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres@localhost:5432/postgres".to_string());
