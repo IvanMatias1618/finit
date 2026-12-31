@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 const DEV_FALLBACK_JWT_SECRET: &str = "dev-only-insecure-jwt-secret-change-me";
 const MIN_PROD_JWT_SECRET_LEN: usize = 32;
+const DEFAULT_JWT_TTL_MINUTES: i64 = 30;
 static WARN_DEV_SECRET_ONCE: Once = Once::new();
 
 pub fn is_production() -> bool {
@@ -55,22 +56,38 @@ pub fn validate_jwt_config_on_startup() -> AccountResult<()> {
     Ok(())
 }
 
+fn get_jwt_ttl_minutes() -> i64 {
+    env::var("JWT_TTL_MINUTES")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|&v| (5..=24 * 60).contains(&v))
+        .unwrap_or(DEFAULT_JWT_TTL_MINUTES)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claims {
     pub sub: String,
     pub rol: Rol,
+    #[serde(default)]
+    pub token_version: i32,
     pub exp: usize,
 }
 
-pub fn generate_jwt(user_id: &str, rol: Rol) -> AccountResult<String> {
+pub fn generate_jwt_with_version(
+    user_id: &str,
+    rol: Rol,
+    token_version: i32,
+) -> AccountResult<String> {
+    let ttl_minutes = get_jwt_ttl_minutes();
     let exp = chrono::Utc::now()
-        .checked_add_signed(chrono::Duration::hours(24))
+        .checked_add_signed(chrono::Duration::minutes(ttl_minutes))
         .ok_or_else(|| AccountError::InternalError("Error calculando expiración del token.".to_string()))?
         .timestamp() as usize;
 
     let claims = Claims {
         sub: user_id.to_string(),
         rol,
+        token_version,
         exp,
     };
     let secret = get_jwt_secret()?;
@@ -80,6 +97,10 @@ pub fn generate_jwt(user_id: &str, rol: Rol) -> AccountResult<String> {
         &EncodingKey::from_secret(secret.as_bytes()),
     )
     .map_err(|e| AccountError::InternalError(format!("Error firmando token JWT: {}", e)))
+}
+
+pub fn generate_jwt(user_id: &str, rol: Rol) -> AccountResult<String> {
+    generate_jwt_with_version(user_id, rol, 0)
 }
 
 pub fn verify_jwt(token: &str) -> AccountResult<Claims> {
@@ -143,6 +164,21 @@ where
             AccountError::Unauthorized("Identificador de usuario inválido en el token.".to_string())
         })?;
 
+        // Valida revocación server-side (token_version) contra BD cuando UserRepository está montado
+        if let Some(user_repo) = parts.extensions.get::<crate::repository::user_repository::UserRepository>() {
+            let db_user = user_repo
+                .find_by_id(user_id)
+                .await
+                .map_err(|_| AccountError::InternalError("Error validando sesión.".to_string()))?
+                .ok_or_else(|| AccountError::Unauthorized("La sesión ya no es válida.".to_string()))?;
+
+            if db_user.token_version != claims.token_version {
+                return Err(AccountError::Unauthorized(
+                    "Tu sesión fue revocada. Inicia sesión nuevamente.".to_string(),
+                ));
+            }
+        }
+
         Ok(AuthUser {
             user_id,
             rol: claims.rol,
@@ -157,11 +193,12 @@ mod tests {
     #[test]
     fn test_jwt_roundtrip_preserves_role() {
         let user_id = Uuid::new_v4().to_string();
-        let token = generate_jwt(&user_id, Rol::Client).expect("Debe generar JWT");
+        let token = generate_jwt_with_version(&user_id, Rol::Client, 3).expect("Debe generar JWT");
         let claims = verify_jwt(&token).expect("Debe verificar JWT");
 
         assert_eq!(claims.sub, user_id);
         assert_eq!(claims.rol, Rol::Client);
+        assert_eq!(claims.token_version, 3);
         assert!(claims.exp > chrono::Utc::now().timestamp() as usize);
     }
 

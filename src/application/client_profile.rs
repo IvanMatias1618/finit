@@ -46,13 +46,41 @@ pub async fn update_profile_handler(
         None => existing.phone,
     };
 
+    let clean_prefs = match payload.preferences {
+        Some(mut prefs) => {
+            if let Some(ref t) = prefs.preferred_time {
+                let norm = t.trim().to_lowercase();
+                if matches!(norm.as_str(), "morning" | "afternoon" | "evening" | "any") {
+                    prefs.preferred_time = Some(norm);
+                } else {
+                    prefs.preferred_time = Some("any".to_string());
+                }
+            }
+            prefs
+        }
+        None => existing.preferences_json.0,
+    };
+
     let updated = user_repo
-        .update_profile(auth.user_id, &clean_name, clean_phone.as_deref())
+        .update_profile_with_preferences(
+            auth.user_id,
+            &clean_name,
+            clean_phone.as_deref(),
+            &clean_prefs,
+        )
         .await
         .map_err(|_| AccountError::InternalError("Error actualizando perfil.".to_string()))?
         .ok_or(AccountError::NotFound)?;
 
-    Ok(Json(UserProfile::from(updated)))
+    let (avg, count) = user_repo
+        .get_client_rating_summary(updated.id)
+        .await
+        .unwrap_or((None, 0));
+    let mut profile = UserProfile::from(updated);
+    profile.client_rating_avg = avg;
+    profile.client_rating_count = count;
+
+    Ok(Json(profile))
 }
 
 /// POST /api/profile/avatar — Sube o reemplaza la foto de perfil (JPG, PNG o WEBP <= 5 MB)

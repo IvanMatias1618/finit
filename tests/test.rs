@@ -83,6 +83,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         phone: None,
         avatar_path: None,
         avatar_updated_at: None,
+        token_version: 0,
+        preferences_json: sqlx::types::Json(Finite::domain::user::ClientPreferences::default()),
+        failed_login_attempts: 0,
+        locked_until: None,
+        email_verified_at: Some(chrono::Utc::now()),
     };
 
     println!("Guardando usuario de prueba: {} ({})", test_user.name, test_user.email);
@@ -138,6 +143,11 @@ mod tests {
             phone: None,
             avatar_path: None,
             avatar_updated_at: None,
+            token_version: 0,
+            preferences_json: sqlx::types::Json(Finite::domain::user::ClientPreferences::default()),
+            failed_login_attempts: 0,
+            locked_until: None,
+            email_verified_at: Some(chrono::Utc::now()),
         };
 
         // Create
@@ -178,6 +188,11 @@ mod tests {
             phone: None,
             avatar_path: None,
             avatar_updated_at: None,
+            token_version: 0,
+            preferences_json: sqlx::types::Json(Finite::domain::user::ClientPreferences::default()),
+            failed_login_attempts: 0,
+            locked_until: None,
+            email_verified_at: Some(chrono::Utc::now()),
         };
         user_repo.create(&user).await?;
 
@@ -210,9 +225,15 @@ mod tests {
             .update_facilities(
                 created_business.id,
                 Some("Lun-Vie 8:00 - 18:00"),
+                None,
                 Some("Camioneta propia"),
+                Some("Van"),
                 Some("Área Metropolitana"),
                 Some("19.4326,-99.1332"),
+                false,
+                Some(19.4326),
+                Some(-99.1332),
+                Some(10.0),
             )
             .await?;
         assert_eq!(updated_business.schedule.as_deref(), Some("Lun-Vie 8:00 - 18:00"));

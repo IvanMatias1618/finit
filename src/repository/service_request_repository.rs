@@ -46,6 +46,10 @@ fn row_to_service_request(row: &PgRow) -> Result<ServiceRequest, sqlx::Error> {
         description: row.try_get("description")?,
         address: row.try_get("address")?,
         coordinates: row.try_get("coordinates")?,
+        neighborhood: row.try_get("neighborhood").ok().flatten(),
+        postal_code: row.try_get("postal_code").ok().flatten(),
+        lat: row.try_get("lat").ok().flatten(),
+        lng: row.try_get("lng").ok().flatten(),
         urgency_tier: parse_urgency_tier(&tier_raw),
         force_urgent: row.try_get("force_urgent")?,
         quoted_price: row.try_get("quoted_price")?,
@@ -99,10 +103,11 @@ impl ServiceRequestRepository {
             r#"
             INSERT INTO service_requests (
                 id, client_id, collaborator_id, category, task_json, task_label,
-                description, address, coordinates, urgency_tier, force_urgent,
+                description, address, coordinates, neighborhood, postal_code, lat, lng,
+                urgency_tier, force_urgent,
                 quoted_price, status, cancelled_reason, created_at, updated_at, completed_at
             )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
             "#,
         )
         .bind(req.id)
@@ -114,6 +119,10 @@ impl ServiceRequestRepository {
         .bind(&req.description)
         .bind(&req.address)
         .bind(&req.coordinates)
+        .bind(&req.neighborhood)
+        .bind(&req.postal_code)
+        .bind(req.lat)
+        .bind(req.lng)
         .bind(urgency_tier_as_str(req.urgency_tier))
         .bind(req.force_urgent)
         .bind(req.quoted_price)

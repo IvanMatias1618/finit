@@ -1,4 +1,4 @@
-use crate::domain::bussines::{Bussines, BussinesCategory};
+use crate::domain::bussines::{BusinessSchedule, Bussines, BussinesCategory, TransportType};
 use crate::domain::colaborator::{Colaborator, VerifyStatus};
 use crate::domain::documentation::{DocumentInfo, ImageType};
 use crate::domain::tasks::BusinessTask;
@@ -39,6 +39,25 @@ pub struct ResetPasswordRequest {
     pub new_password: String,
 }
 
+#[derive(Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct VerifyEmailRequest {
+    pub token: String,
+}
+
+#[derive(Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ResendVerificationRequest {
+    pub email: String,
+}
+
 /// Datos iniciales del negocio para el onboarding del colaborador (Paso 2)
 #[derive(Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -48,16 +67,25 @@ pub struct CreateBusinessRequest {
     pub category: BussinesCategory,
     pub services: Vec<BusinessTask>,
     pub inventory: Option<String>,
+    pub bio: Option<String>,
+    #[serde(default)]
+    pub accepts_invoicing: Option<bool>,
 }
 
-/// Horarios y facilidades del negocio (Paso 3)
+/// Horarios, transporte estructurado y cobertura (Paso 3 / Perfil de negocio)
 #[derive(Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct UpdateFacilitiesRequest {
     pub schedule: Option<String>,
+    pub schedule_config: Option<BusinessSchedule>,
     pub transport: Option<String>,
+    pub transport_type: Option<TransportType>,
     pub coverage: Option<String>,
     pub coordinates: Option<String>,
+    pub exclude_unsafe_zones: Option<bool>,
+    pub base_lat: Option<f64>,
+    pub base_lng: Option<f64>,
+    pub coverage_radius_km: Option<f64>,
 }
 
 /// Solicitud de verificación/aprobación administrativa
@@ -141,4 +169,39 @@ pub struct CollaboratorDetailResponse {
     pub user: UserProfile,
     pub business: Option<Bussines>,
     pub documents: Vec<DocumentInfo>,
+}
+
+/// Perfil público y compartido del negocio (sin datos privados ni KYC)
+#[derive(Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PublicBusinessProfile {
+    pub id: Uuid,
+    pub collaborator_id: Uuid,
+    pub owner_user_id: Uuid,
+    pub owner_name: String,
+    pub owner_avatar_url: Option<String>,
+    pub member_since: DateTime<Utc>,
+    pub name: String,
+    pub category: BussinesCategory,
+    pub services: Vec<BusinessTask>,
+    pub inventory: Option<String>,
+    pub bio: Option<String>,
+    pub accepts_invoicing: bool,
+    pub schedule: Option<String>,
+    pub schedule_config: Option<BusinessSchedule>,
+    pub transport: Option<String>,
+    pub transport_type: Option<String>,
+    pub coverage: Option<String>,
+    pub exclude_unsafe_zones: bool,
+    pub base_lat: Option<f64>,
+    pub base_lng: Option<f64>,
+    pub coverage_radius_km: Option<f64>,
+    pub is_verified: bool,
+    pub average_rating: f64,
+    #[ts(type = "number")]
+    pub total_reviews: i64,
+    #[ts(type = "number")]
+    pub completed_jobs_count: i64,
+    #[ts(type = "number | null")]
+    pub avg_response_minutes: Option<i64>,
 }

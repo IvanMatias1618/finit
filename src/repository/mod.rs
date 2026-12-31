@@ -1,7 +1,9 @@
+pub mod audit_repository;
 pub mod bussines_repository;
 pub mod client_repository;
 pub mod collaborator_repository;
 pub mod crud;
+pub mod email_verification_repository;
 pub mod engagement_repository;
 pub mod password_reset_repository;
 pub mod payment_repository;

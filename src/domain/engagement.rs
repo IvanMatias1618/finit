@@ -58,6 +58,43 @@ pub struct ServiceReview {
     pub collaborator_id: Uuid,
     pub rating: i16,
     pub comment: Option<String>,
+    #[serde(default)]
+    pub task_label: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub helpful_count: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReviewHelpfulResponse {
+    pub review_id: Uuid,
+    pub helpful: bool,
+    #[ts(type = "number")]
+    pub helpful_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ClientReview {
+    pub id: Uuid,
+    pub request_id: Uuid,
+    pub collaborator_id: Uuid,
+    pub client_id: Uuid,
+    pub rating: i16,
+    pub comment: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct NotificationItem {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    pub route: String,
     pub created_at: DateTime<Utc>,
 }
 
@@ -99,6 +136,8 @@ pub struct SupportTicket {
     pub message: String,
     pub status: SupportTicketStatus,
     pub admin_reply: Option<String>,
+    #[serde(default)]
+    pub is_system: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

@@ -252,6 +252,8 @@ load_env_file() {
             RESEND_API_KEY)  RESEND_API_KEY="$val" ;;
             RESEND_FROM)     RESEND_FROM="$val" ;;
             SUPPORT_EMAIL)   SUPPORT_EMAIL="$val" ;;
+            JWT_TTL_MINUTES) JWT_TTL_MINUTES="$val" ;;
+            BIND_ADDR)       BIND_ADDR="$val" ;;
         esac
     done < "$FINITE_ENV"
 
@@ -784,6 +786,8 @@ start_backend() {
         [[ -n "$RESEND_API_KEY" ]] && export RESEND_API_KEY="$RESEND_API_KEY"
         [[ -n "$RESEND_FROM" ]] && export RESEND_FROM="$RESEND_FROM"
         [[ -n "$SUPPORT_EMAIL" ]] && export SUPPORT_EMAIL="$SUPPORT_EMAIL"
+        [[ -n "${JWT_TTL_MINUTES:-}" ]] && export JWT_TTL_MINUTES="$JWT_TTL_MINUTES"
+        [[ -n "${BIND_ADDR:-}" ]] && export BIND_ADDR="$BIND_ADDR"
         if command -v setsid >/dev/null 2>&1; then
             nohup setsid "$bin" >"$LOG_BACKEND" 2>&1 </dev/null & echo $! >"$PID_BACKEND"
         else

@@ -183,6 +183,10 @@ pub struct ServiceRequest {
     pub description: String,
     pub address: String,
     pub coordinates: Option<String>,
+    pub neighborhood: Option<String>,
+    pub postal_code: Option<String>,
+    pub lat: Option<f64>,
+    pub lng: Option<f64>,
     pub urgency_tier: UrgencyTier,
     pub force_urgent: bool,
     pub quoted_price: f64,
@@ -191,6 +195,54 @@ pub struct ServiceRequest {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
+}
+
+/// DTO minimizado para GET /api/requests/open (REQ-NET-05).
+/// Oculta calle exacta, número exterior/interior y coordenadas antes de aceptar oferta.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OpenServiceRequestSummary {
+    pub id: Uuid,
+    pub category: String,
+    pub task: BusinessTask,
+    pub task_label: String,
+    pub description: String,
+    pub zone_summary: String,
+    pub neighborhood: Option<String>,
+    pub postal_code: Option<String>,
+    pub urgency_tier: UrgencyTier,
+    pub force_urgent: bool,
+    pub quoted_price: f64,
+    pub status: ServiceStatus,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<ServiceRequest> for OpenServiceRequestSummary {
+    fn from(r: ServiceRequest) -> Self {
+        let zone_summary = match (&r.neighborhood, &r.postal_code) {
+            (Some(n), Some(cp)) => format!("{} (C.P. {})", n, cp),
+            (Some(n), None) => n.clone(),
+            (None, Some(cp)) => format!("C.P. {}", cp),
+            (None, None) => "Zona aproximada (dirección exacta al asignar)".to_string(),
+        };
+        Self {
+            id: r.id,
+            category: r.category,
+            task: r.task,
+            task_label: r.task_label,
+            description: r.description,
+            zone_summary,
+            neighborhood: r.neighborhood,
+            postal_code: r.postal_code,
+            urgency_tier: r.urgency_tier,
+            force_urgent: r.force_urgent,
+            quoted_price: r.quoted_price,
+            status: r.status,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -225,6 +277,10 @@ pub struct CreateServiceRequestPayload {
     pub description: String,
     pub address: String,
     pub coordinates: Option<String>,
+    pub neighborhood: Option<String>,
+    pub postal_code: Option<String>,
+    pub lat: Option<f64>,
+    pub lng: Option<f64>,
     #[serde(default)]
     pub force_urgent: bool,
 }

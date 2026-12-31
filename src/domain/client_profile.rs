@@ -1,4 +1,5 @@
 use crate::domain::errors::{AccountError, AccountResult};
+use crate::domain::user::ClientPreferences;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
@@ -12,6 +13,7 @@ pub const MAX_AVATAR_SIZE_BYTES: usize = 5 * 1024 * 1024; // 5 MB
 pub struct UpdateProfilePayload {
     pub name: Option<String>,
     pub phone: Option<String>,
+    pub preferences: Option<ClientPreferences>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, TS)]

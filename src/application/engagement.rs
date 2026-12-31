@@ -1,15 +1,17 @@
 use crate::application::auth::AuthUser;
 use crate::domain::documentation::BASE_DOCS_PATH;
 use crate::domain::engagement::{
-    validate_message_body, validate_rating, validate_support_ticket, CollaboratorReviewsResponse,
-    CreateReviewPayload, CreateSupportTicketPayload, PortfolioItem, ReplySupportTicketPayload,
-    RequestMessage, SendMessagePayload, ServiceReview, SupportTicket, SupportTicketStatus,
+    validate_message_body, validate_rating, validate_support_ticket, ClientReview,
+    CollaboratorReviewsResponse, CreateReviewPayload, CreateSupportTicketPayload, PortfolioItem,
+    ReplySupportTicketPayload, RequestMessage, ReviewHelpfulResponse, SendMessagePayload,
+    ServiceReview, SupportTicket, SupportTicketStatus,
 };
 use crate::domain::errors::{AccountError, AccountResult};
 use crate::domain::service_request::{
     detect_allowed_image_extension, ServiceStatus, MAX_EVIDENCE_SIZE_BYTES,
 };
 use crate::domain::user::Rol;
+use crate::repository::audit_repository::AuditLogRepository;
 use crate::repository::collaborator_repository::CollaboratorRepository;
 use crate::repository::engagement_repository::EngagementRepository;
 use crate::repository::service_request_repository::ServiceRequestRepository;
@@ -180,6 +182,8 @@ pub async fn create_review_handler(
             .comment
             .map(|c| c.trim().chars().take(1000).collect::<String>())
             .filter(|c| !c.is_empty()),
+        task_label: Some(req.task_label),
+        helpful_count: 0,
         created_at: Utc::now(),
     };
 
@@ -369,6 +373,7 @@ pub async fn create_support_ticket_handler(
         message,
         status: SupportTicketStatus::Open,
         admin_reply: None,
+        is_system: false,
         created_at: now,
         updated_at: now,
     };
@@ -413,6 +418,7 @@ pub async fn reply_support_ticket_handler(
     Path(ticket_id): Path<Uuid>,
     Extension(user_repo): Extension<UserRepository>,
     Extension(eng_repo): Extension<EngagementRepository>,
+    audit_opt: Option<Extension<AuditLogRepository>>,
     Json(payload): Json<ReplySupportTicketPayload>,
 ) -> AccountResult<impl IntoResponse> {
     ensure_admin(&user_repo, &auth).await?;
@@ -422,5 +428,124 @@ pub async fn reply_support_ticket_handler(
         .await
         .map_err(|_| AccountError::InternalError("Error respondiendo ticket.".to_string()))?
         .ok_or(AccountError::NotFound)?;
+
+    if let Some(Extension(audit)) = audit_opt {
+        let target_id = ticket_id.to_string();
+        let _ = audit
+            .record(
+                Some(auth.user_id),
+                Some("Admin"),
+                "admin.support.replied",
+                Some("support_ticket"),
+                Some(&target_id),
+                None,
+                serde_json::json!({ "status": payload.status.as_str() }),
+            )
+            .await;
+    }
+
     Ok(Json(updated))
+}
+
+/// POST /api/reviews/{id}/helpful — Alterna voto "útil" de un usuario autenticado en una reseña
+pub async fn toggle_review_helpful_handler(
+    auth: AuthUser,
+    Path(review_id): Path<Uuid>,
+    Extension(eng_repo): Extension<EngagementRepository>,
+) -> AccountResult<impl IntoResponse> {
+    let (helpful, helpful_count) = eng_repo
+        .toggle_review_helpful(review_id, auth.user_id)
+        .await
+        .map_err(|_| AccountError::InternalError("Error registrando voto útil.".to_string()))?
+        .ok_or(AccountError::NotFound)?;
+
+    Ok(Json(ReviewHelpfulResponse {
+        review_id,
+        helpful,
+        helpful_count,
+    }))
+}
+
+/// POST /api/requests/{id}/client-review — Colaborador asignado califica trato del cliente
+pub async fn create_client_review_handler(
+    auth: AuthUser,
+    Path(request_id): Path<Uuid>,
+    Extension(colab_repo): Extension<CollaboratorRepository>,
+    Extension(req_repo): Extension<ServiceRequestRepository>,
+    Extension(eng_repo): Extension<EngagementRepository>,
+    Json(payload): Json<CreateReviewPayload>,
+) -> AccountResult<impl IntoResponse> {
+    let req = req_repo
+        .find_by_id(request_id)
+        .await
+        .map_err(|_| AccountError::InternalError("Error consultando solicitud.".to_string()))?
+        .ok_or(AccountError::NotFound)?;
+
+    let colab = colab_repo
+        .find_by_user_id(auth.user_id)
+        .await
+        .map_err(|_| AccountError::InternalError("Error consultando colaborador.".to_string()))?
+        .ok_or_else(|| AccountError::Forbidden("Solo colaboradores pueden calificar clientes.".to_string()))?;
+
+    if req.collaborator_id != Some(colab.id) {
+        return Err(AccountError::Forbidden(
+            "Solo el colaborador asignado puede calificar al cliente.".to_string(),
+        ));
+    }
+    if req.status != ServiceStatus::Completed {
+        return Err(AccountError::BadRequest(
+            "Solo puedes calificar una solicitud finalizada.".to_string(),
+        ));
+    }
+    if eng_repo
+        .find_client_review_by_request(request_id)
+        .await
+        .map_err(|_| AccountError::InternalError("Error verificando reseña.".to_string()))?
+    {
+        return Err(AccountError::InvalidAccount(
+            "Ya calificaste al cliente en esta solicitud.".to_string(),
+        ));
+    }
+
+    let rating = validate_rating(payload.rating).map_err(AccountError::BadRequest)?;
+    let review = ClientReview {
+        id: Uuid::new_v4(),
+        request_id,
+        collaborator_id: colab.id,
+        client_id: req.client_id,
+        rating,
+        comment: payload
+            .comment
+            .map(|c| c.trim().chars().take(1000).collect::<String>())
+            .filter(|c| !c.is_empty()),
+        created_at: Utc::now(),
+    };
+
+    eng_repo
+        .create_client_review(&review)
+        .await
+        .map_err(|_| AccountError::InternalError("Error guardando calificación del cliente.".to_string()))?;
+
+    Ok((StatusCode::CREATED, Json(review)))
+}
+
+/// GET /api/notifications — Centro de notificaciones derivado de eventos reales
+pub async fn list_notifications_handler(
+    auth: AuthUser,
+    Extension(user_repo): Extension<UserRepository>,
+    Extension(colab_repo): Extension<CollaboratorRepository>,
+    Extension(eng_repo): Extension<EngagementRepository>,
+) -> AccountResult<impl IntoResponse> {
+    let is_admin = ensure_admin(&user_repo, &auth).await.is_ok();
+    let colab_id = colab_repo
+        .find_by_user_id(auth.user_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.id);
+    let items = eng_repo
+        .list_notifications_for_user(auth.user_id, is_admin, colab_id)
+        .await
+        .map_err(|_| AccountError::InternalError("Error cargando notificaciones.".to_string()))?;
+    Ok(Json(items))
 }

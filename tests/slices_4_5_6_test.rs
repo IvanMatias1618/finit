@@ -270,6 +270,11 @@ async fn test_full_slices_4_5_6_workflow() -> Result<(), Box<dyn std::error::Err
         phone: None,
         avatar_path: None,
         avatar_updated_at: None,
+        token_version: 0,
+        preferences_json: sqlx::types::Json(Finite::domain::user::ClientPreferences::default()),
+        failed_login_attempts: 0,
+        locked_until: None,
+        email_verified_at: Some(chrono::Utc::now()),
     };
     user_repo.create(&admin_user).await?;
 

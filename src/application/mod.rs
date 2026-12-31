@@ -7,6 +7,7 @@ pub mod engagement;
 pub mod login;
 pub mod password_reset;
 pub mod payment;
+pub mod rate_limit;
 pub mod register;
 pub mod router;
 pub mod service_request;

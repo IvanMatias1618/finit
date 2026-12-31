@@ -11,24 +11,28 @@ use crate::application::client_profile::{
 use crate::application::collaborator::{
     approve_collaborator_handler, get_collaborator_detail_handler,
     get_collaborator_document_file_handler, get_collaborator_status_handler,
+    get_public_business_profile_handler, list_audit_logs_handler, list_my_businesses_handler,
     list_pending_collaborators_handler, onboard_collaborator_handler, register_business_handler,
     reject_collaborator_handler, update_facilities_handler, upload_document_handler,
     verify_collaborator_handler,
 };
 use crate::application::engagement::{
-    create_review_handler, create_support_ticket_handler, get_portfolio_file_handler,
-    list_admin_tickets_handler, list_collaborator_reviews_handler, list_messages_handler,
-    list_my_tickets_handler, list_portfolio_handler, reply_support_ticket_handler,
-    send_message_handler, upload_portfolio_item_handler,
+    create_client_review_handler, create_review_handler, create_support_ticket_handler,
+    get_portfolio_file_handler, list_admin_tickets_handler, list_collaborator_reviews_handler,
+    list_messages_handler, list_my_tickets_handler, list_notifications_handler,
+    list_portfolio_handler, reply_support_ticket_handler, send_message_handler,
+    toggle_review_helpful_handler, upload_portfolio_item_handler,
 };
 use crate::application::login::{login_handler, me_handler};
 use crate::application::password_reset::{
-    forgot_password_handler, reset_password_handler, DevLogMailer, PasswordResetMailer,
+    change_password_handler, forgot_password_handler, resend_verification_handler,
+    reset_password_handler, verify_email_handler, DevLogMailer, PasswordResetMailer,
 };
 use crate::application::payment::{
     conekta_webhook_handler, create_payment_intent_handler, list_my_invoices_handler,
     list_request_payments_handler, request_invoice_handler,
 };
+use crate::application::rate_limit::{rate_limit_middleware, RateLimiter};
 use crate::application::register::register_handler;
 use crate::application::service_request::{
     accept_offer_handler, cancel_service_request_handler, create_offer_handler,
@@ -44,12 +48,31 @@ use crate::repository::password_reset_repository::PasswordResetRepository;
 use crate::repository::payment_repository::PaymentRepository;
 use crate::repository::service_request_repository::ServiceRequestRepository;
 use crate::repository::user_repository::UserRepository;
-use axum::extract::DefaultBodyLimit;
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use std::sync::Arc;
+
+async fn security_headers_middleware(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert(HeaderValue::from_static("DENY"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+    headers
+        .entry("permissions-policy")
+        .or_insert(HeaderValue::from_static("camera=(), microphone=(), geolocation=(self)"));
+    res
+}
 
 async fn health_handler(Extension(user_repo): Extension<UserRepository>) -> impl IntoResponse {
     match user_repo.ping().await {
@@ -77,6 +100,12 @@ pub fn auth_routes() -> Router {
         .route("/auth/me", get(me_handler))
         .route("/auth/forgot-password", post(forgot_password_handler))
         .route("/auth/reset-password", post(reset_password_handler))
+        .route("/auth/change-password", post(change_password_handler))
+        .route("/auth/verify-email", post(verify_email_handler))
+        .route(
+            "/auth/resend-verification",
+            post(resend_verification_handler),
+        )
 }
 
 pub fn catalog_routes() -> Router {
@@ -128,6 +157,7 @@ pub fn admin_routes() -> Router {
             "/admin/collaborators/{id}/reject",
             post(reject_collaborator_handler),
         )
+        .route("/admin/audit-logs", get(list_audit_logs_handler))
 }
 
 pub fn service_request_routes() -> Router {
@@ -165,6 +195,12 @@ pub fn engagement_routes() -> Router {
         )
         .route("/requests/{id}/review", post(create_review_handler))
         .route(
+            "/requests/{id}/client-review",
+            post(create_client_review_handler),
+        )
+        .route("/reviews/{id}/helpful", post(toggle_review_helpful_handler))
+        .route("/notifications", get(list_notifications_handler))
+        .route(
             "/collaborators/{id}/reviews",
             get(list_collaborator_reviews_handler),
         )
@@ -187,6 +223,8 @@ pub fn engagement_routes() -> Router {
             "/admin/support/tickets/{id}/reply",
             post(reply_support_ticket_handler),
         )
+        .route("/collaborator/businesses", get(list_my_businesses_handler))
+        .route("/businesses/{id}", get(get_public_business_profile_handler))
 }
 
 pub fn payment_routes() -> Router {
@@ -292,4 +330,9 @@ pub fn create_full_app(
         .layer(Extension(pay_repo))
         .layer(Extension(profile_repo))
         .layer(Extension(mailer))
+        .layer(middleware::from_fn_with_state(
+            RateLimiter::new(),
+            rate_limit_middleware,
+        ))
+        .layer(middleware::from_fn(security_headers_middleware))
 }

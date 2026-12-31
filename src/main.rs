@@ -1,11 +1,14 @@
 use axum::http::{header, HeaderValue, Method};
 use dotenvy::dotenv;
 use Finite::application::auth::{is_production, validate_jwt_config_on_startup};
+use Finite::application::password_reset::validate_mailer_config_on_startup;
 use Finite::application::router::create_full_app;
 use Finite::domain::user::{Rol, User};
+use Finite::repository::audit_repository::AuditLogRepository;
 use Finite::repository::bussines_repository::BussinesRepository;
 use Finite::repository::client_repository::ClientProfileRepository;
 use Finite::repository::collaborator_repository::CollaboratorRepository;
+use Finite::repository::email_verification_repository::EmailVerificationRepository;
 use Finite::repository::engagement_repository::EngagementRepository;
 use Finite::repository::password_reset_repository::PasswordResetRepository;
 use Finite::repository::payment_repository::PaymentRepository;
@@ -46,8 +49,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("Starting Finite backend server...");
 
-    // Valida configuración JWT antes de aceptar tráfico
+    // Valida configuración crítica antes de aceptar tráfico
     validate_jwt_config_on_startup()?;
+    validate_mailer_config_on_startup()?;
 
     let database_url = env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres@localhost:5432/postgres".to_string());
@@ -72,7 +76,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let req_repo = ServiceRequestRepository::new(pool.clone());
     let eng_repo = EngagementRepository::new(pool.clone());
     let pay_repo = PaymentRepository::new(pool.clone());
-    let profile_repo = ClientProfileRepository::new(pool);
+    let profile_repo = ClientProfileRepository::new(pool.clone());
+    let verify_repo = EmailVerificationRepository::new(pool.clone());
+    let audit_repo = AuditLogRepository::new(pool);
 
     // Bootstrap del usuario Administrador por defecto (los admins adicionales solo se crean en okupoadmin)
     let admin_email =
@@ -105,6 +111,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             phone: None,
             avatar_path: None,
             avatar_updated_at: None,
+            token_version: 0,
+            preferences_json: sqlx::types::Json(Finite::domain::user::ClientPreferences::default()),
+            failed_login_attempts: 0,
+            locked_until: None,
+            email_verified_at: Some(chrono::Utc::now()),
         };
         user_repo.create(&admin_user).await?;
         println!("👑 Usuario Administrador inicializado: {}", admin_email);
@@ -121,13 +132,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pay_repo,
         profile_repo,
     )
+    .layer(axum::Extension(verify_repo))
+    .layer(axum::Extension(audit_repo))
     .layer(cors);
 
-    let addr = "0.0.0.0:3000";
+    let default_bind = if is_production() {
+        "127.0.0.1:3000"
+    } else {
+        "0.0.0.0:3000"
+    };
+    let addr = env::var("BIND_ADDR").unwrap_or_else(|_| default_bind.to_string());
     println!("Server running on http://{}", addr);
 
     let listener = TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }

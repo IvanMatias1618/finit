@@ -42,6 +42,9 @@ pub enum AccountError {
     #[error("Forbidden: {0}")]
     Forbidden(String),
 
+    #[error("Too many requests: {0}")]
+    TooManyRequests(String),
+
     #[error("Bad request: {0}")]
     BadRequest(String),
 
@@ -96,6 +99,8 @@ impl axum::response::IntoResponse for AccountError {
             | AccountError::Unauthorized(_) => axum::http::StatusCode::UNAUTHORIZED,
             // Permisos denegados: 403 Forbidden
             AccountError::Forbidden(_) => axum::http::StatusCode::FORBIDDEN,
+            // Límite de tasa o bloqueo temporal: 429 Too Many Requests
+            AccountError::TooManyRequests(_) => axum::http::StatusCode::TOO_MANY_REQUESTS,
         };
         // Construimos el cuerpo de la respuesta con el JSON de error
         let body = axum::Json(ErrorResponse {

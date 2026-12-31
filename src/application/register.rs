@@ -1,14 +1,21 @@
 use crate::application::api_structs::{AuthResponse, RegisterRequest};
-use crate::application::auth::generate_jwt;
+use crate::application::auth::generate_jwt_with_version;
+use crate::application::password_reset::{
+    issue_and_send_verification_email, PasswordResetMailer,
+};
 use crate::domain::errors::{AccountError, AccountResult};
 use crate::domain::user::{User, UserProfile, CURRENT_TERMS_VERSION};
+use crate::repository::email_verification_repository::EmailVerificationRepository;
 use crate::repository::user_repository::UserRepository;
 use axum::response::IntoResponse;
 use axum::{extract::Json, Extension};
+use std::sync::Arc;
 
 #[axum::debug_handler]
 pub async fn register_handler(
     Extension(repository): Extension<UserRepository>,
+    verify_repo_opt: Option<Extension<EmailVerificationRepository>>,
+    mailer_opt: Option<Extension<Arc<dyn PasswordResetMailer>>>,
     Json(payload): Json<RegisterRequest>,
 ) -> AccountResult<impl IntoResponse> {
     if !payload.terms_accepted {
@@ -46,9 +53,18 @@ pub async fn register_handler(
         )
     })?;
 
+    // Emitir token de verificación de correo (REQ-ID-01)
+    if let (Some(Extension(verify_repo)), Some(Extension(mailer))) = (verify_repo_opt, mailer_opt) {
+        if let Err(err) =
+            issue_and_send_verification_email(&verify_repo, &mailer, &created_user).await
+        {
+            eprintln!("⚠️  Error enviando correo de verificación inicial: {}", err);
+        }
+    }
+
     let id_str = created_user.id.to_string();
     let rol = created_user.rol;
-    let token = generate_jwt(&id_str, rol)?;
+    let token = generate_jwt_with_version(&id_str, rol, created_user.token_version)?;
 
     Ok((
         axum::http::StatusCode::CREATED,

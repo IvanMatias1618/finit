@@ -97,7 +97,9 @@ impl PasswordResetRepository {
             return Err(InfraestructureError::DatabaseError(sqlx::Error::RowNotFound));
         }
 
-        sqlx::query("UPDATE users SET hash = $1 WHERE id = $2")
+        sqlx::query(
+            "UPDATE users SET hash = $1, token_version = token_version + 1, failed_login_attempts = 0, locked_until = NULL WHERE id = $2",
+        )
             .bind(new_password_hash)
             .bind(user_id)
             .execute(&mut *tx)

@@ -6,7 +6,7 @@ use sqlx::FromRow;
 use ts_rs::TS;
 use uuid::Uuid;
 
-pub const CURRENT_TERMS_VERSION: &str = "2026-08-v1";
+pub const CURRENT_TERMS_VERSION: &str = "2026-12-v2";
 pub const MIN_PASSWORD_LENGTH: usize = 8;
 pub const MAX_PASSWORD_LENGTH: usize = 128;
 
@@ -17,6 +17,17 @@ pub enum Rol {
     Client,
     Collaborator,
     Admin,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq, Default)]
+#[ts(export)]
+pub struct ClientPreferences {
+    #[serde(default)]
+    pub prefers_invoice: bool,
+    #[serde(default)]
+    pub has_pets: bool,
+    #[serde(default)]
+    pub preferred_time: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -32,9 +43,19 @@ pub struct User {
     pub phone: Option<String>,
     pub avatar_path: Option<String>,
     pub avatar_updated_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    pub token_version: i32,
+    #[sqlx(default)]
+    pub preferences_json: sqlx::types::Json<ClientPreferences>,
+    #[sqlx(default)]
+    pub failed_login_attempts: i32,
+    #[sqlx(default)]
+    pub locked_until: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    pub email_verified_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
 #[ts(export)]
 pub struct UserProfile {
     pub id: Uuid,
@@ -46,6 +67,11 @@ pub struct UserProfile {
     pub terms_version: Option<String>,
     pub phone: Option<String>,
     pub avatar_url: Option<String>,
+    pub preferences: ClientPreferences,
+    pub client_rating_avg: Option<f64>,
+    #[ts(type = "number")]
+    pub client_rating_count: i64,
+    pub email_verified_at: Option<DateTime<Utc>>,
 }
 
 impl From<User> for UserProfile {
@@ -67,6 +93,10 @@ impl From<User> for UserProfile {
             terms_version: u.terms_version,
             phone: u.phone,
             avatar_url,
+            preferences: u.preferences_json.0,
+            client_rating_avg: None,
+            client_rating_count: 0,
+            email_verified_at: u.email_verified_at,
         }
     }
 }
@@ -97,6 +127,11 @@ impl User {
             phone: None,
             avatar_path: None,
             avatar_updated_at: None,
+            token_version: 0,
+            preferences_json: sqlx::types::Json(ClientPreferences::default()),
+            failed_login_attempts: 0,
+            locked_until: None,
+            email_verified_at: None,
         })
     }
 
@@ -115,6 +150,19 @@ impl User {
 
     pub fn normalize_email(email: &str) -> String {
         email.trim().to_lowercase()
+    }
+
+    /// Calcula los minutos de bloqueo temporal progresivo según intentos fallidos consecutivos.
+    pub fn lockout_minutes_for_attempts(attempts: i32) -> Option<i64> {
+        if attempts >= 10 {
+            Some(30)
+        } else if attempts >= 8 {
+            Some(15)
+        } else if attempts >= 5 {
+            Some(5)
+        } else {
+            None
+        }
     }
 
     pub fn validate_name(name: &str) -> AccountResult<String> {
@@ -301,5 +349,15 @@ mod tests {
         assert_eq!(user.terms_version.as_deref(), Some(CURRENT_TERMS_VERSION));
         assert!(user.verify_pass_async("ClaveSegura123".to_string()).await.is_ok());
         assert!(user.verify_pass_async("OtraClave".to_string()).await.is_err());
+    }
+
+    #[test]
+    fn test_lockout_minutes_for_attempts() {
+        assert_eq!(User::lockout_minutes_for_attempts(0), None);
+        assert_eq!(User::lockout_minutes_for_attempts(4), None);
+        assert_eq!(User::lockout_minutes_for_attempts(5), Some(5));
+        assert_eq!(User::lockout_minutes_for_attempts(7), Some(5));
+        assert_eq!(User::lockout_minutes_for_attempts(8), Some(15));
+        assert_eq!(User::lockout_minutes_for_attempts(10), Some(30));
     }
 }

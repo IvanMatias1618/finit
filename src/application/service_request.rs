@@ -1,17 +1,22 @@
 use crate::application::auth::AuthUser;
 use crate::application::catalog::build_catalog_entries;
+use crate::domain::bussines::{haversine_km, BussinesCategory};
 use crate::domain::colaborator::VerifyStatus;
 use crate::domain::documentation::BASE_DOCS_PATH;
+use crate::domain::engagement::{SupportTicket, SupportTicketStatus};
 use crate::domain::errors::{AccountError, AccountResult};
 use crate::domain::pricing::OkupoClickQuote;
 use crate::domain::service_request::{
     detect_allowed_image_extension, validate_offer_price, validate_request_text_fields,
     CancelServiceRequestPayload, CreateOfferPayload, CreateServiceRequestPayload, EvidenceStage,
-    OfferStatus, ServiceEvidence, ServiceOffer, ServiceRequest, ServiceRequestDetailResponse,
-    ServiceStatus, UpdateServiceStatusPayload, MAX_EVIDENCE_SIZE_BYTES,
+    OfferStatus, OpenServiceRequestSummary, ServiceEvidence, ServiceOffer, ServiceRequest,
+    ServiceRequestDetailResponse, ServiceStatus, UpdateServiceStatusPayload,
+    MAX_EVIDENCE_SIZE_BYTES,
 };
 use crate::domain::user::Rol;
+use crate::repository::bussines_repository::BussinesRepository;
 use crate::repository::collaborator_repository::CollaboratorRepository;
+use crate::repository::engagement_repository::EngagementRepository;
 use crate::repository::service_request_repository::ServiceRequestRepository;
 use crate::repository::user_repository::UserRepository;
 use axum::extract::{Multipart, Path, Query};
@@ -100,9 +105,13 @@ async fn can_participate_in_request(
 }
 
 /// POST /api/requests — Crea una solicitud cotizada en servidor (fuente única de verdad)
+/// Si hay menos de 2 colaboradores verificados y disponibles elegibles para la categoría
+/// (y radio de cobertura si hay coordenadas), crea automáticamente un ticket de alerta para Admin.
 pub async fn create_service_request_handler(
     auth: AuthUser,
     Extension(req_repo): Extension<ServiceRequestRepository>,
+    Extension(business_repo): Extension<BussinesRepository>,
+    Extension(eng_repo): Extension<EngagementRepository>,
     Json(payload): Json<CreateServiceRequestPayload>,
 ) -> AccountResult<impl IntoResponse> {
     validate_request_text_fields(&payload.description, &payload.address)
@@ -118,19 +127,34 @@ pub async fn create_service_request_handler(
     let quote = OkupoClickQuote::quote(payload.task.clone(), payload.force_urgent);
     let now = Utc::now();
 
+    let coords_text = match (payload.lat, payload.lng) {
+        (Some(lat), Some(lng)) => Some(format!("{:.6}, {:.6}", lat, lng)),
+        _ => payload
+            .coordinates
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty()),
+    };
+
     let service_request = ServiceRequest {
         id: Uuid::new_v4(),
         client_id: auth.user_id,
         collaborator_id: None,
-        category,
+        category: category.clone(),
         task: payload.task,
-        task_label,
+        task_label: task_label.clone(),
         description: payload.description.trim().to_string(),
         address: payload.address.trim().to_string(),
-        coordinates: payload
-            .coordinates
-            .map(|c| c.trim().to_string())
-            .filter(|c| !c.is_empty()),
+        coordinates: coords_text,
+        neighborhood: payload
+            .neighborhood
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        postal_code: payload
+            .postal_code
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        lat: payload.lat,
+        lng: payload.lng,
         urgency_tier: quote.tier,
         force_urgent: payload.force_urgent,
         quoted_price: quote.unit_price,
@@ -145,6 +169,48 @@ pub async fn create_service_request_handler(
         .create_request(&service_request)
         .await
         .map_err(|e| AccountError::InternalError(format!("Error guardando solicitud: {}", e)))?;
+
+    // Verificar cobertura de colaboradores verificados y disponibles
+    let cat_enum = BussinesCategory::from_str(&category);
+    let candidates = business_repo
+        .find_verified_available_by_category(&cat_enum)
+        .await
+        .unwrap_or_default();
+
+    let eligible_count = candidates
+        .iter()
+        .filter(|b| match (service_request.lat, service_request.lng, b.base_lat, b.base_lng, b.coverage_radius_km) {
+            (Some(rlat), Some(rlng), Some(blat), Some(blng), Some(radius)) => {
+                haversine_km(rlat, rlng, blat, blng) <= radius
+            }
+            _ => true,
+        })
+        .count();
+
+    if eligible_count < 2 {
+        let zone_label = service_request
+            .neighborhood
+            .as_deref()
+            .or(service_request.postal_code.as_deref())
+            .unwrap_or("zona sin especificar");
+        let auto_ticket = SupportTicket {
+            id: Uuid::new_v4(),
+            user_id: auth.user_id,
+            user_name: None,
+            request_id: Some(service_request.id),
+            subject: format!("[AUTO] Baja cobertura en {} ({})", category, zone_label),
+            message: format!(
+                "Alerta automática de cobertura: se creó la solicitud '{}' ({}) pero solo hay {} colaborador(es) verificado(s) y disponible(s) elegible(s) (mínimo esperado: 2). Dirección aproximada: {}.",
+                task_label, category, eligible_count, zone_label
+            ),
+            status: SupportTicketStatus::Open,
+            admin_reply: None,
+            is_system: true,
+            created_at: now,
+            updated_at: now,
+        };
+        let _ = eng_repo.create_ticket(&auto_ticket).await;
+    }
 
     Ok((StatusCode::CREATED, Json(service_request)))
 }
@@ -190,7 +256,11 @@ pub async fn list_open_requests_handler(
         .list_open(query.category.as_deref())
         .await
         .map_err(|_| AccountError::InternalError("Error consultando solicitudes abiertas.".to_string()))?;
-    Ok(Json(requests))
+    let summaries: Vec<OpenServiceRequestSummary> = requests
+        .into_iter()
+        .map(OpenServiceRequestSummary::from)
+        .collect();
+    Ok(Json(summaries))
 }
 
 /// GET /api/collaborator/requests — Trabajos asignados al colaborador autenticado
@@ -220,7 +290,7 @@ pub async fn get_service_request_detail_handler(
     Extension(colab_repo): Extension<CollaboratorRepository>,
     Extension(req_repo): Extension<ServiceRequestRepository>,
 ) -> AccountResult<impl IntoResponse> {
-    let req = req_repo
+    let mut req = req_repo
         .find_by_id(id)
         .await
         .map_err(|_| AccountError::InternalError("Error consultando solicitud.".to_string()))?
@@ -230,6 +300,27 @@ pub async fn get_service_request_detail_handler(
         return Err(AccountError::Forbidden(
             "No tienes permiso para ver esta solicitud.".to_string(),
         ));
+    }
+
+    // Minimización de ubicación (REQ-NET-05): solo dueño, admin o colaborador asignado ven dirección exacta
+    let is_owner_or_admin = req.client_id == auth.user_id || is_admin(&user_repo, &auth).await?;
+    let is_assigned_colab = if let Some(colab_id) = req.collaborator_id {
+        matches!(
+            colab_repo.find_by_user_id(auth.user_id).await,
+            Ok(Some(c)) if c.id == colab_id
+        )
+    } else {
+        false
+    };
+    if !is_owner_or_admin && !is_assigned_colab {
+        req.address = req
+            .neighborhood
+            .clone()
+            .or_else(|| req.postal_code.as_ref().map(|cp| format!("C.P. {}", cp)))
+            .unwrap_or_else(|| "Dirección exacta visible al asignar".to_string());
+        req.coordinates = None;
+        req.lat = None;
+        req.lng = None;
     }
 
     let offers = req_repo
@@ -586,17 +677,24 @@ pub async fn get_evidence_file_handler(
         .await
         .map_err(|_| AccountError::NotFound)?;
 
-    let content_type = match std::path::Path::new(&file_path)
+    let ext = std::path::Path::new(&file_path)
         .extension()
         .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase()
-        .as_str()
-    {
+        .unwrap_or("jpg")
+        .to_lowercase();
+    let content_type = match ext.as_str() {
         "png" => "image/png",
         "webp" => "image/webp",
         _ => "image/jpeg",
     };
+    let disposition = format!("inline; filename=\"evidence_{}.{}\"", evidence_id, ext);
 
-    Ok(([(header::CONTENT_TYPE, content_type)], bytes))
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type.to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        bytes,
+    ))
 }
